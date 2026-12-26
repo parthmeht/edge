@@ -168,14 +168,16 @@ class ActivityStore {
   /// Returns only genuinely NEW pending proposals, for one-time notification.
   Future<List<ActivitySuggestion>> reconcile(
     ActivityKind kind,
-    List<Map<String, dynamic>> candidates,
-  ) async {
+    List<Map<String, dynamic>> candidates, {
+    String? dayId,
+  }) async {
     await migrateLegacy();
     return db.transaction((tx) async {
       final cutoff =
           (await tx.query('activity_review_meta')).single['activated_at']
               as int;
       final created = <ActivitySuggestion>[];
+      final keptIds = <String>{};
       for (final c in candidates) {
         final start = ((c['start_ts'] ?? c['start']) as num).toInt();
         final end = ((c['end_ts'] ?? c['end']) as num).toInt();
@@ -243,6 +245,7 @@ class ActivityStore {
           };
           await tx.insert('activity_suggestions', row);
           created.add(ActivitySuggestion.fromRow(row));
+          keptIds.add(id);
         } else {
           final first = matches.first;
           // A slower pass from another engine can land after a newer one; a
@@ -252,6 +255,7 @@ class ActivityStore {
           if (kind == ActivityKind.workout &&
               first['start_ts'] == start &&
               (first['end_ts'] as int) > end) {
+            keptIds.add(id);
             continue;
           }
           final changed =
@@ -281,12 +285,32 @@ class ActivityStore {
             where: 'id = ?',
             whereArgs: [id],
           );
+          keptIds.add(id);
           for (final duplicate in matches.skip(1)) {
             await tx.update(
               'activity_suggestions',
               {'status': 'superseded', 'linked_id': id},
               where: 'id = ?',
               whereArgs: [duplicate['id']],
+            );
+          }
+        }
+      }
+      if (kind == ActivityKind.workout && dayId != null) {
+        final stale = await tx.query(
+          'activity_suggestions',
+          columns: ['id'],
+          where: "kind = 'workout' AND day_id = ? AND status = 'pending'",
+          whereArgs: [dayId],
+        );
+        for (final row in stale) {
+          final id = row['id'] as String;
+          if (!keptIds.contains(id)) {
+            await tx.update(
+              'activity_suggestions',
+              {'status': 'superseded'},
+              where: 'id = ?',
+              whereArgs: [id],
             );
           }
         }
