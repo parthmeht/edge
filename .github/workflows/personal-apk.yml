@@ -1,0 +1,105 @@
+name: personal-apk
+
+on:
+  push:
+    branches: ['personal/dev']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: personal-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-dev-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Guard — sibling pins match lockfile
+        run: bash .github/scripts/check_sibling_pins.sh
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.41.6'
+
+      - name: Write optional .env
+        run: |
+          {
+            echo "COMPANION_URL=${{ secrets.COMPANION_URL }}"
+            echo "BACKEND_URL=${{ secrets.BACKEND_URL }}"
+          } > .env
+
+      - name: Restore personal release keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -n "$KEYSTORE_B64" ] && [ -n "$KEYSTORE_PASSWORD" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASSWORD" ]; then
+            keystore_path="$RUNNER_TEMP/edge-dev-release.jks"
+            printf '%s' "$KEYSTORE_B64" | base64 -d > "$keystore_path"
+            echo "ANDROID_KEYSTORE_PATH=$keystore_path" >> "$GITHUB_ENV"
+            echo "Restored personal release keystore."
+          else
+            echo "::warning::One or more ANDROID_KEYSTORE_* secrets are unset — falling back to debug signing."
+          fi
+
+      - run: flutter pub get
+
+      - name: Build Edge Dev arm64-v8a release APK
+        env:
+          OPENSTRAP_APP_ID_SUFFIX: '.dev'
+          OPENSTRAP_APP_LABEL: 'Edge Dev'
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          flutter build apk --release --target-platform android-arm64 --dart-define-from-file=.env
+
+      - name: Verify Edge Dev APK
+        run: |
+          set -euo pipefail
+          aapt2=$(find "$ANDROID_HOME/build-tools" -name aapt2 -type f | sort -V | tail -1)
+          test -n "$aapt2"
+          python3 - "$aapt2" <<'PY'
+          import importlib.util
+          import json
+          from pathlib import Path
+          import subprocess
+          import sys
+
+          aapt2 = sys.argv[1]
+          apk = Path("build/app/outputs/flutter-apk/app-release.apk")
+          spec = importlib.util.spec_from_file_location("verify_apk", ".github/scripts/verify_apk.py")
+          mod = importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(mod)
+          result = mod.verify_apk(
+              apk,
+              Path("pubspec.yaml"),
+              "arm64-v8a",
+              aapt2,
+              application_id="wtf.openstrap.openstrap_edge.dev",
+          )
+          badging = subprocess.run([aapt2, "dump", "badging", str(apk)], check=True, capture_output=True, text=True).stdout
+          if "application-label:'Edge Dev'" not in badging:
+              raise SystemExit("APK label mismatch: expected application-label:'Edge Dev'")
+          print(json.dumps(result, sort_keys=True))
+          PY
+          "$aapt2" dump badging build/app/outputs/flutter-apk/app-release.apk | head -5
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: openstrap-edge-dev-arm64-v8a
+          path: build/app/outputs/flutter-apk/app-release.apk
