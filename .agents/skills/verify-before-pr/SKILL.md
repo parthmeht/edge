@@ -34,6 +34,6 @@ Run every gate below and confirm fresh exit-0 output before opening a PR or ship
 ## 3. APK Packaging Check (When Touching Android / Native / Release)
 1. Build release `arm64-v8a` APK (`OPENSTRAP_APP_ID_SUFFIX=.dev` for personal `Edge Dev` builds) and verify native libraries:
    ```bash
-   python3 .github/scripts/verify_apk.py build/app/outputs/flutter-apk/app-release.apk arm64-v8a
+   python3 .github/scripts/verify_apk.py --variant arm64-v8a build/app/outputs/flutter-apk/app-release.apk
    ```
 2. Confirm GitHub Actions CI passes green before merging any PR.
