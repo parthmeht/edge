@@ -284,5 +284,235 @@ void main() {
         expect(other.status, ActivityReviewStatus.pending);
       },
     );
+
+    test(
+      'stale-superseded workout is re-offered as pending when re-detected (same id and overlapping id), while confirmed/discarded stay protected',
+      () async {
+        final sameIdStart = day20 + 3600;
+        final overlapStart = day20 + 10800;
+        final confirmedStart = day20 + 18000;
+        final discardedStart = day20 + 25200;
+
+        await store.reconcile(ActivityKind.workout, [
+          {
+            'id': '2026-12-20:$sameIdStart',
+            'date': '2026-12-20',
+            'start_ts': sameIdStart,
+            'end_ts': sameIdStart + 1800,
+            'sport': 'detected',
+          },
+          {
+            'id': '2026-12-20:$overlapStart',
+            'date': '2026-12-20',
+            'start_ts': overlapStart,
+            'end_ts': overlapStart + 1800,
+            'sport': 'detected',
+          },
+          {
+            'id': '2026-12-20:$confirmedStart',
+            'date': '2026-12-20',
+            'start_ts': confirmedStart,
+            'end_ts': confirmedStart + 1800,
+            'sport': 'running',
+          },
+          {
+            'id': '2026-12-20:$discardedStart',
+            'date': '2026-12-20',
+            'start_ts': discardedStart,
+            'end_ts': discardedStart + 1800,
+            'sport': 'detected',
+          },
+        ]);
+
+        await db.update(
+          'activity_suggestions',
+          {'status': 'confirmed'},
+          where: 'id = ?',
+          whereArgs: ['2026-12-20:$confirmedStart'],
+        );
+        await db.update(
+          'activity_suggestions',
+          {'status': 'discarded'},
+          where: 'id = ?',
+          whereArgs: ['2026-12-20:$discardedStart'],
+        );
+
+        // First re-derive detects nothing -> unmatched pending rows retired.
+        await store.reconcile(
+          ActivityKind.workout,
+          const [],
+          dayId: '2026-12-20',
+        );
+        expect(
+          (await store.get('2026-12-20:$sameIdStart'))!.status,
+          ActivityReviewStatus.superseded,
+        );
+        expect(
+          (await store.get('2026-12-20:$overlapStart'))!.status,
+          ActivityReviewStatus.superseded,
+        );
+        expect(
+          (await store.get('2026-12-20:$confirmedStart'))!.status,
+          ActivityReviewStatus.confirmed,
+        );
+        expect(
+          (await store.get('2026-12-20:$discardedStart'))!.status,
+          ActivityReviewStatus.discarded,
+        );
+
+        // Later re-derive re-detects the same window (same id), an overlapping
+        // window (different id), and the confirmed/discarded windows.
+        final reoffered = await store.reconcile(
+          ActivityKind.workout,
+          [
+            {
+              'id': '2026-12-20:$sameIdStart',
+              'date': '2026-12-20',
+              'start_ts': sameIdStart,
+              'end_ts': sameIdStart + 1800,
+              'sport': 'weight_training',
+            },
+            {
+              'id': '2026-12-20:${overlapStart + 60}',
+              'date': '2026-12-20',
+              'start_ts': overlapStart + 60,
+              'end_ts': overlapStart + 1860,
+              'sport': 'running',
+            },
+            {
+              'id': '2026-12-20:$confirmedStart',
+              'date': '2026-12-20',
+              'start_ts': confirmedStart,
+              'end_ts': confirmedStart + 1800,
+              'sport': 'cycling',
+            },
+            {
+              'id': '2026-12-20:$discardedStart',
+              'date': '2026-12-20',
+              'start_ts': discardedStart,
+              'end_ts': discardedStart + 1800,
+              'sport': 'cycling',
+            },
+          ],
+          dayId: '2026-12-20',
+        );
+
+        expect(reoffered.map((s) => s.id).toSet(), {
+          '2026-12-20:$sameIdStart',
+          '2026-12-20:${overlapStart + 60}',
+        });
+
+        final sameRow = (await store.get('2026-12-20:$sameIdStart'))!;
+        expect(sameRow.status, ActivityReviewStatus.pending);
+        expect(sameRow.details['sport'], 'weight_training');
+        expect(sameRow.revision, greaterThan(0));
+
+        final overlapRow = (await store.get('2026-12-20:${overlapStart + 60}'))!;
+        expect(overlapRow.status, ActivityReviewStatus.pending);
+        expect(overlapRow.details['sport'], 'running');
+
+        // Confirmed & discarded remain protected and untouched.
+        final confirmed = (await store.get('2026-12-20:$confirmedStart'))!;
+        expect(confirmed.status, ActivityReviewStatus.confirmed);
+        expect(confirmed.details['sport'], 'running');
+
+        final discarded = (await store.get('2026-12-20:$discardedStart'))!;
+        expect(discarded.status, ActivityReviewStatus.discarded);
+        expect(discarded.details['sport'], 'detected');
+      },
+    );
+  });
+
+  group('workoutReconcileDayId & hrValidAt guard', () {
+    test('workoutReconcileDayId returns null when workoutDetectionRan is false', () {
+      expect(
+        DerivationEngine.workoutReconcileDayId(
+          workoutDetectionRan: false,
+          dayId: '2026-12-20',
+        ),
+        isNull,
+      );
+      expect(
+        DerivationEngine.workoutReconcileDayId(
+          workoutDetectionRan: true,
+          dayId: '2026-12-20',
+        ),
+        '2026-12-20',
+      );
+    });
+
+    test('hrValidAt == false seconds are excluded while null (absent) seconds are kept', () {
+      const t0 = 1_766_200_000;
+      Substrate makeWithValid(List<int> valid) {
+        final n = valid.length;
+        return Substrate(
+          tsSec: [for (var i = 0; i < n; i++) t0 + i],
+          hr: List<int>.filled(n, 85),
+          rrTsMs: const [],
+          rrMs: const [],
+          ax: List<double>.filled(n, 0),
+          ay: List<double>.filled(n, 0),
+          az: List<double>.filled(n, 1),
+          spo2Red: List<int>.filled(n, 0),
+          spo2Ir: List<int>.filled(n, 0),
+          skinTemp: List<int>.filled(n, 0),
+          skinContact: List<int>.filled(n, 1),
+          hrValid: valid,
+          deviceFamily: 'gen5',
+        );
+      }
+
+      // 60 seconds with null flag (-1) are kept -> detection runs.
+      expect(
+        DerivationEngine.workoutDetectionRanForTest(
+          s: makeWithValid(List<int>.filled(60, -1)),
+          rhr: 60,
+        ),
+        isTrue,
+      );
+      // 59 null + 10 false -> only 59 valid seconds (< 60) -> skipped.
+      expect(
+        DerivationEngine.workoutDetectionRanForTest(
+          s: makeWithValid([
+            ...List<int>.filled(59, -1),
+            ...List<int>.filled(10, 0),
+          ]),
+          rhr: 60,
+        ),
+        isFalse,
+      );
+      // 60 valid (1) + 10 false (0) -> 60 valid seconds -> detection runs.
+      expect(
+        DerivationEngine.workoutDetectionRanForTest(
+          s: makeWithValid([
+            ...List<int>.filled(60, 1),
+            ...List<int>.filled(10, 0),
+          ]),
+          rhr: 60,
+        ),
+        isTrue,
+      );
+    });
+
+    test('workoutSkinTempCFromSubstrate tolerates shorter skinTemp array', () {
+      const t0 = 1_766_200_000;
+      final s = Substrate(
+        tsSec: const [t0, t0 + 1, t0 + 2],
+        hr: const [65, 65, 65],
+        rrTsMs: const [],
+        rrMs: const [],
+        ax: const [0, 0, 0],
+        ay: const [0, 0, 0],
+        az: const [1, 1, 1],
+        spo2Red: const [0, 0, 0],
+        spo2Ir: const [0, 0, 0],
+        skinTemp: const [3345],
+        skinContact: const [1, 1, 1],
+        deviceFamily: 'gen5',
+      );
+      final temps = workoutSkinTempCFromSubstrate(s);
+      expect(temps, isNotNull);
+      expect(temps!.single.tempC, closeTo(33.45, 1e-9));
+    });
   });
 }

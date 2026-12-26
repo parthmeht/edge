@@ -8333,7 +8333,10 @@ class DerivationEngine {
         ...await activityStore.reconcile(
           ActivityKind.workout,
           blocks.suggestionsToPersist,
-          dayId: day.date,
+          dayId: workoutReconcileDayId(
+            workoutDetectionRan: blocks.workoutDetectionRan,
+            dayId: day.date,
+          ),
         ),
         ...await activityStore.reconcile(ActivityKind.nap, blocks.napSuggestions),
       ];
@@ -12985,10 +12988,21 @@ class DerivationEngine {
       scalarPatch: scMap,
       wake: wake,
       suggestionsToPersist: wc.suggestionsToPersist,
+      workoutDetectionRan: wc.detectionRan,
       napSuggestions: napSuggestions,
       sessionHrrWrites: wc.sessionHrrWrites,
     );
   }
+
+  /// Returns [dayId] only when workout detection actually ran; otherwise `null`
+  /// so skipped passes (missing RHR, `< 60` valid HR seconds, caught error)
+  /// never supersede existing pending workout suggestions.
+  @visibleForTesting
+  static String? workoutReconcileDayId({
+    required bool workoutDetectionRan,
+    required String dayId,
+  }) =>
+      workoutDetectionRan ? dayId : null;
 
   @visibleForTesting
   static bool workoutDetectionRanForTest({
@@ -13777,6 +13791,7 @@ class _DayBlocksOutput {
   final Map<String, dynamic> scalarPatch;
   final Map<String, dynamic> wake;
   final List<Map<String, dynamic>> suggestionsToPersist;
+  final bool workoutDetectionRan;
   final List<(String, double)> sessionHrrWrites;
   const _DayBlocksOutput({
     this.ceilingComputed = const {},
@@ -13787,6 +13802,7 @@ class _DayBlocksOutput {
     required this.scalarPatch,
     required this.wake,
     required this.suggestionsToPersist,
+    this.workoutDetectionRan = false,
     required this.sessionHrrWrites,
   });
 }
@@ -13866,7 +13882,7 @@ List<ana.MinuteStepPoint>? workoutStepMinutesFromSubstrate(Substrate s) {
 List<ana.SkinTempPoint>? workoutSkinTempCFromSubstrate(Substrate s) {
   if (s.deviceFamily != 'gen5' || s.isEmpty) return null;
   final out = <ana.SkinTempPoint>[];
-  for (var i = 0; i < s.length; i++) {
+  for (var i = 0; i < s.length && i < s.skinTemp.length; i++) {
     final raw = s.skinTemp[i];
     if (raw <= 0) continue;
     final tempC = raw / 100.0;
