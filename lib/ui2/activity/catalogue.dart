@@ -396,6 +396,18 @@ final Map<String, Activity> _byKey = {
 Activity? activityByName(String? type) =>
     type == null ? null : _byKey[type.toLowerCase().replaceAll(' ', '_')];
 
+/// Hybrid interval sports where athletes routinely log exercises, reps, and
+/// load alongside interval timing.
+const Set<String> kHybridStrengthTypeKeys = {
+  'crossfit',
+  'kettlebell',
+  'circuit_training',
+};
+
+/// Whether [a] supports logging strength exercises, reps, and load.
+bool supportsStrengthSets(Activity a) =>
+    a.track == Track.sets || kHybridStrengthTypeKeys.contains(a.typeKey);
+
 // ── EXERCISES ──────────────────────────────────────────────────────────────
 // The strength catalogue. The hand-written list keeps the strength_set keys
 // already in use; the generated tail is a wger snapshot (see

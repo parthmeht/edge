@@ -57,6 +57,7 @@ import '../notify/fired_keys.dart';
 import '../notify/notification_center.dart';
 import '../notify/notification_event.dart';
 import '../notify/tap_router.dart' show activitySuggestionRoute;
+import '../ui2/activity/catalogue.dart' show activityByName;
 import '../telemetry/firebase_bridge.dart';
 import '../telemetry/telemetry_service.dart';
 import 'crossday_pipeline.dart';
@@ -2122,7 +2123,13 @@ import 'vendor_sleep.dart';
 // leaves out saved workouts and moving minutes. `hr_dip` / `dip_pct` move and
 // are fixed from the moment the night is scored; with no HR from the day before
 // (first day of wear, pruned raw) the dip is absent. Nothing else moves.
-const int kAlgoVersion = 158;
+// 158 → 159: wire WHOOP 5/MG step-counter minute cadence (`stepMinutes`),
+// centi-°C skin temperature (`skinTempC`), neutral-band `hrValidAt` filtering,
+// and `physiologicalSportClassifier` into `autoDetectWorkouts`. Stale pending
+// workout suggestions for a re-derived day are superseded when no longer
+// detected. gen4 receives null for both new inputs (no step counter; raw ADC
+// skin temp is never converted to °C).
+const int kAlgoVersion = 159;
 
 /// First algo version whose gen4 skin temp comes from u16@72. Older gen4 (or
 /// unstamped) days hold u16@68 counts and stay out of baselines and records.
@@ -8324,7 +8331,14 @@ class DerivationEngine {
       }
       final activityStore = ActivityStore(await LocalDb.instance);
       final newSuggestions = [
-        ...await activityStore.reconcile(ActivityKind.workout, blocks.suggestionsToPersist),
+        ...await activityStore.reconcile(
+          ActivityKind.workout,
+          blocks.suggestionsToPersist,
+          dayId: workoutReconcileDayId(
+            workoutDetectionRan: blocks.workoutDetectionRan,
+            dayId: day.date,
+          ),
+        ),
         ...await activityStore.reconcile(ActivityKind.nap, blocks.napSuggestions),
       ];
       // Opt-in (#625): a clear, settled nap is logged without asking. Never
@@ -8356,12 +8370,22 @@ class DerivationEngine {
           // already declines it. One that could not be logged yet still asks.
           if (forceFinalize || !await activityStore.mayNotifyNew(suggestion)) continue;
           final nap = suggestion.kind == ActivityKind.nap;
+          final act = nap ? null : activityByName(suggestion.sport);
           await NotificationCenter.instance.emit(NotificationEvent(
             dedupeKey: '${day.date}:activity:${suggestion.id}',
             category: NotifCategory.reminders, priority: NotifPriority.normal,
             title: nap ? 'Did you nap?' : 'Did you work out?',
-            body: 'A possible ${nap ? 'nap' : 'workout'} is ready to review.',
+            body: nap
+                ? 'A possible nap is ready to review.'
+                : 'Possible ${act?.name ?? 'workout'} (${suggestion.durationMin} min)',
             date: day.date, route: activitySuggestionRoute(suggestion.id, suggestion.kind.name),
+            actions: nap
+                ? const []
+                : const [
+                    NotificationActionSpec(id: 'review', label: 'Review'),
+                    NotificationActionSpec(
+                        id: 'change_sport', label: 'Change sport'),
+                  ],
           ), allowPermissionPrompt: false);
         } catch (e) {
           _log('activity prompt failed for ${suggestion.id}: $e');
@@ -12975,10 +12999,21 @@ class DerivationEngine {
       scalarPatch: scMap,
       wake: wake,
       suggestionsToPersist: wc.suggestionsToPersist,
+      workoutDetectionRan: wc.detectionRan,
       napSuggestions: napSuggestions,
       sessionHrrWrites: wc.sessionHrrWrites,
     );
   }
+
+  /// Returns [dayId] only when workout detection actually ran; otherwise `null`
+  /// so skipped passes (missing RHR, `< 60` valid HR seconds, caught error)
+  /// never supersede existing pending workout suggestions.
+  @visibleForTesting
+  static String? workoutReconcileDayId({
+    required bool workoutDetectionRan,
+    required String dayId,
+  }) =>
+      workoutDetectionRan ? dayId : null;
 
   @visibleForTesting
   static bool workoutDetectionRanForTest({
@@ -13019,7 +13054,7 @@ class DerivationEngine {
       final hrTs = <int>[];
       final hrBpm = <int>[];
       for (var i = 0; i < n; i++) {
-        if (s.hr[i] > 0) {
+        if (s.hr[i] > 0 && s.hrValidAt(i) != false) {
           hrTs.add(s.tsSec[i]);
           hrBpm.add(s.hr[i]);
         }
@@ -13063,7 +13098,10 @@ class DerivationEngine {
                 restingBpm: rhr,
                 maxBpm: maxHr,
                 motion: motion,
+                stepMinutes: workoutStepMinutesFromSubstrate(s),
+                skinTempC: workoutSkinTempCFromSubstrate(s),
                 savedSpans: savedSpans,
+                classify: ana.physiologicalSportClassifier,
               ).value ??
               const <ana.DetectedWorkout>[]);
 
@@ -13764,6 +13802,7 @@ class _DayBlocksOutput {
   final Map<String, dynamic> scalarPatch;
   final Map<String, dynamic> wake;
   final List<Map<String, dynamic>> suggestionsToPersist;
+  final bool workoutDetectionRan;
   final List<(String, double)> sessionHrrWrites;
   const _DayBlocksOutput({
     this.ceilingComputed = const {},
@@ -13774,6 +13813,7 @@ class _DayBlocksOutput {
     required this.scalarPatch,
     required this.wake,
     required this.suggestionsToPersist,
+    this.workoutDetectionRan = false,
     required this.sessionHrrWrites,
   });
 }
@@ -13808,4 +13848,58 @@ double? _median(List<double> xs) {
   final vs = List<double>.from(xs)..sort();
   final mid = vs.length ~/ 2;
   return vs.length.isOdd ? vs[mid] : (vs[mid - 1] + vs[mid]) / 2;
+}
+
+/// Per-minute hardware pedometer step cadence for [ana.autoDetectWorkouts].
+///
+/// Returns `null` when [s.deviceFamily] has no established cumulative step
+/// counter modulus (e.g. `gen4`, unknown) or when no aligned 60-second window
+/// has clean end-to-end coverage. Reboot resets and coverage holes are omitted
+/// honestly rather than imputed.
+List<ana.MinuteStepPoint>? workoutStepMinutesFromSubstrate(Substrate s) {
+  if (s.isEmpty) return null;
+  final modulus = ana.calibrationFor(
+    DerivationEngine._stepCounterModulus,
+    s.deviceFamily,
+  );
+  if (modulus == null) return null;
+  final firstMin = s.firstTs! ~/ 60;
+  final lastMin = s.lastTs! ~/ 60;
+  if (lastMin < firstMin) return null;
+  final windows = <(int, int)>[
+    for (var m = firstMin; m <= lastMin; m++) (m * 60, (m + 1) * 60),
+  ];
+  final ticks = counterTicksPerWindow(
+    s,
+    windows,
+    cumulativeCounterModulus: modulus,
+  );
+  if (ticks == null) return null;
+  final out = <ana.MinuteStepPoint>[];
+  for (var i = 0; i < ticks.length; i++) {
+    final t = ticks[i];
+    if (t != null) {
+      out.add(ana.MinuteStepPoint(firstMin + i, t));
+    }
+  }
+  return out.isEmpty ? null : out;
+}
+
+/// Calibrated wrist skin-temperature series (°C) for [ana.autoDetectWorkouts].
+///
+/// Only converts `gen5` centi-°C readings inside the physically plausible wrist
+/// range `20.0 <= tempC <= 45.0`. Returns `null` for non-`gen5` straps (never
+/// converting `gen4` raw ADC counts to °C) or when no valid readings remain.
+List<ana.SkinTempPoint>? workoutSkinTempCFromSubstrate(Substrate s) {
+  if (s.deviceFamily != 'gen5' || s.isEmpty) return null;
+  final out = <ana.SkinTempPoint>[];
+  for (var i = 0; i < s.length && i < s.skinTemp.length; i++) {
+    final raw = s.skinTemp[i];
+    if (raw <= 0) continue;
+    final tempC = raw / 100.0;
+    if (tempC >= 20.0 && tempC <= 45.0) {
+      out.add(ana.SkinTempPoint(s.tsSec[i], tempC));
+    }
+  }
+  return out.isEmpty ? null : out;
 }

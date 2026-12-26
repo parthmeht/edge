@@ -52,7 +52,7 @@ class _ShotsRepo extends GuideFakeRepo {
   @override Future<Map<String, dynamic>> startWorkout(String type, {String? title}) => _writes.startWorkout(type, title: title);
   @override Future<Map<String, dynamic>> endWorkout(String workoutId) => _writes.endWorkout(workoutId);
   @override Future<Map<String, dynamic>> logManualWorkout({ required int startTs, required int endTs, required String type,
-    String source = 'manual', }) => _writes.logManualWorkout( startTs: startTs, endTs: endTs, type: type, source: source, );
+    String source = 'manual', List<Map<String, Object?>>? strengthSets, }) => _writes.logManualWorkout( startTs: startTs, endTs: endTs, type: type, source: source, strengthSets: strengthSets, );
   @override Future<void> discardActivity(ActivitySuggestion suggestion) => _writes.discardActivity(suggestion);
   @override Future<Map<String, dynamic>> getDaySleepV2(String date) async { final night = await super.getDaySleepV2(date);
     final saved = await LocalDb.getSleepOverride(date); return saved == null ? night : { ...night, 'sleep_source': saved['source'],

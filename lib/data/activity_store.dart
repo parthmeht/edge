@@ -165,17 +165,21 @@ class ActivityStore {
     return (await get(suggestion.id))?.status == ActivityReviewStatus.pending;
   }
 
+  static const String _reconcileStaleMarker = 'reconcile_stale';
+
   /// Returns only genuinely NEW pending proposals, for one-time notification.
   Future<List<ActivitySuggestion>> reconcile(
     ActivityKind kind,
-    List<Map<String, dynamic>> candidates,
-  ) async {
+    List<Map<String, dynamic>> candidates, {
+    String? dayId,
+  }) async {
     await migrateLegacy();
     return db.transaction((tx) async {
       final cutoff =
           (await tx.query('activity_review_meta')).single['activated_at']
               as int;
       final created = <ActivitySuggestion>[];
+      final keptIds = <String>{};
       for (final c in candidates) {
         final start = ((c['start_ts'] ?? c['start']) as num).toInt();
         final end = ((c['end_ts'] ?? c['end']) as num).toInt();
@@ -225,24 +229,60 @@ class ActivityStore {
             : matches.first['id'] as String;
         final details = jsonEncode(c);
         if (matches.isEmpty) {
-          final row = <String, dynamic>{
-            'id': id,
-            'kind': kind.name,
-            'day_id': dayLabelOf(
-              DateTime.fromMillisecondsSinceEpoch(start * 1000),
-            ),
-            'start_ts': start,
-            'end_ts': end,
-            'detection_start': start,
-            'detection_end': end,
-            'details_json': details,
-            'status': 'pending',
-            'revision': 0,
-            'created_at': now,
-            'updated_at': now,
-          };
-          await tx.insert('activity_suggestions', row);
-          created.add(ActivitySuggestion.fromRow(row));
+          final prior = await tx.query(
+            'activity_suggestions',
+            columns: ['revision', 'status', 'linked_id'],
+            where: 'id = ?',
+            whereArgs: [id],
+          );
+          if (prior.isNotEmpty &&
+              prior.single['status'] == 'superseded' &&
+              prior.single['linked_id'] == _reconcileStaleMarker) {
+            final row = <String, dynamic>{
+              'id': id,
+              'kind': kind.name,
+              'day_id': dayLabelOf(
+                DateTime.fromMillisecondsSinceEpoch(start * 1000),
+              ),
+              'start_ts': start,
+              'end_ts': end,
+              'detection_start': start,
+              'detection_end': end,
+              'details_json': details,
+              'status': 'pending',
+              'revision': (prior.single['revision'] as int) + 1,
+              'linked_id': null,
+              'created_at': now,
+              'updated_at': now,
+            };
+            await tx.update(
+              'activity_suggestions',
+              row,
+              where: 'id = ?',
+              whereArgs: [id],
+            );
+            created.add(ActivitySuggestion.fromRow(row));
+          } else {
+            final row = <String, dynamic>{
+              'id': id,
+              'kind': kind.name,
+              'day_id': dayLabelOf(
+                DateTime.fromMillisecondsSinceEpoch(start * 1000),
+              ),
+              'start_ts': start,
+              'end_ts': end,
+              'detection_start': start,
+              'detection_end': end,
+              'details_json': details,
+              'status': 'pending',
+              'revision': 0,
+              'created_at': now,
+              'updated_at': now,
+            };
+            await tx.insert('activity_suggestions', row);
+            created.add(ActivitySuggestion.fromRow(row));
+          }
+          keptIds.add(id);
         } else {
           final first = matches.first;
           // A slower pass from another engine can land after a newer one; a
@@ -252,6 +292,7 @@ class ActivityStore {
           if (kind == ActivityKind.workout &&
               first['start_ts'] == start &&
               (first['end_ts'] as int) > end) {
+            keptIds.add(id);
             continue;
           }
           final changed =
@@ -281,12 +322,35 @@ class ActivityStore {
             where: 'id = ?',
             whereArgs: [id],
           );
+          keptIds.add(id);
           for (final duplicate in matches.skip(1)) {
             await tx.update(
               'activity_suggestions',
               {'status': 'superseded', 'linked_id': id},
               where: 'id = ?',
               whereArgs: [duplicate['id']],
+            );
+          }
+        }
+      }
+      if (kind == ActivityKind.workout && dayId != null) {
+        final stale = await tx.query(
+          'activity_suggestions',
+          columns: ['id'],
+          where: "kind = 'workout' AND day_id = ? AND status = 'pending'",
+          whereArgs: [dayId],
+        );
+        for (final row in stale) {
+          final id = row['id'] as String;
+          if (!keptIds.contains(id)) {
+            await tx.update(
+              'activity_suggestions',
+              {
+                'status': 'superseded',
+                'linked_id': _reconcileStaleMarker,
+              },
+              where: 'id = ?',
+              whereArgs: [id],
             );
           }
         }

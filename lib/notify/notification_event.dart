@@ -129,6 +129,12 @@ NotifClass? classOf(NotificationEvent e) => switch (e.category) {
       NotifCategory.reminders || NotifCategory.recovery => null,
     };
 
+class NotificationActionSpec {
+  final String id;
+  final String label; // English key translated via NotificationService.osTextIn
+  const NotificationActionSpec({required this.id, required this.label});
+}
+
 class NotificationEvent {
   /// Idempotency key — used for the feed row id AND to derive a stable OS id, so
   /// the same logical event (e.g. "2026-06-27:illness") never duplicates and a
@@ -152,6 +158,9 @@ class NotificationEvent {
   /// [NotificationIds] allocate.
   final int? osId;
 
+  /// Optional OS notification shade action buttons (Android).
+  final List<NotificationActionSpec> actions;
+
   const NotificationEvent({
     required this.dedupeKey,
     required this.category,
@@ -161,6 +170,7 @@ class NotificationEvent {
     this.priority = NotifPriority.normal,
     this.route,
     this.osId,
+    this.actions = const [],
   });
 
   // The OS notification id is NOT derived here any more. It used to be

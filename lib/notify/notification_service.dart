@@ -340,9 +340,28 @@ class NotificationService {
     _inited = true;
   }
 
+  /// Maps a notification tap or shade-action response onto the deep-link route
+  /// string. Appends `action=edit` when the user tapped Android's
+  /// `change_sport` shade action, on both warm taps and cold launches.
+  @visibleForTesting
+  static String? routeFromResponse(NotificationResponse? r) {
+    final route = r?.payload;
+    if (route == null || route.isEmpty) return null;
+    if (r?.actionId == 'change_sport') {
+      final uri = Uri.tryParse(route);
+      if (uri != null) {
+        return uri.replace(queryParameters: {
+          ...uri.queryParameters,
+          'action': 'edit',
+        }).toString();
+      }
+    }
+    return route;
+  }
+
   void _onTap(NotificationResponse r) {
-    final route = r.payload;
-    if (route != null && route.isNotEmpty) _taps.add(route);
+    final route = routeFromResponse(r);
+    if (route != null) _taps.add(route);
   }
 
   /// If the app was launched by tapping a notification, replay its route once.
@@ -350,8 +369,8 @@ class NotificationService {
     try {
       final d = await _plugin.getNotificationAppLaunchDetails();
       if (d?.didNotificationLaunchApp ?? false) {
-        final route = d?.notificationResponse?.payload;
-        if (route != null && route.isNotEmpty) _taps.add(route);
+        final route = routeFromResponse(d?.notificationResponse);
+        if (route != null) _taps.add(route);
       }
     } catch (_) {}
   }
@@ -525,7 +544,11 @@ class NotificationService {
     }
   }
 
-  NotificationDetails _details(NotifCategory c) {
+  NotificationDetails _details(
+    NotifCategory c, {
+    List<NotificationActionSpec> actions = const [],
+    AppLocalizations? loc,
+  }) {
     final ch = _channelFor(c);
     return NotificationDetails(
       android: AndroidNotificationDetails(
@@ -543,6 +566,16 @@ class NotificationService {
         // DeviceAlerts/ChargeAlertPolicy; this just stops a redundant update
         // from making noise. iOS has no equivalent on DarwinNotificationDetails.
         onlyAlertOnce: c == NotifCategory.device,
+        actions: actions.isEmpty
+            ? null
+            : [
+                for (final a in actions)
+                  AndroidNotificationAction(
+                    a.id,
+                    osTextIn(loc, a.label),
+                    showsUserInterface: true,
+                  ),
+              ],
       ),
       iOS: const DarwinNotificationDetails(),
     );
@@ -577,7 +610,7 @@ class NotificationService {
         id,
         osTextIn(loc, e.title),
         e.body.isEmpty ? null : osTextIn(loc, e.body),
-        _details(e.category),
+        _details(e.category, actions: e.actions, loc: loc),
         payload: e.route,
       );
       return true;
