@@ -130,27 +130,14 @@ Future<String> replayWorkoutDetectionDb(
         ? await _loadSavedSpans(db, fallbackEndSec: maxRecTs)
         : const <ana.SavedWorkoutSpan>[];
 
-    final daysByDate = await _loadDecodedDays(db);
-    final archivedOnlyDays = tables.contains('substrate_archive')
-        ? await _countArchivedOnlyDays(db, daysByDate.keys.toSet())
-        : 0;
-
-    final sortedDates = daysByDate.keys.toList()..sort();
-
-    if (!hasAnyMaxHrAnchor) {
-      return _renderAbstainedReport(
-        dbPath: dbPath,
-        daysScanned: sortedDates.length,
-        archivedOnlyDays: archivedOnlyDays,
-      );
-    }
-
     final maxHrSource = maxHrOverride != null
         ? '--max-hr=$maxHrOverride override'
         : (profile.maxHr != null
             ? 'DB profile max_hr=${profile.maxHr}'
             : 'estimatedMaxHr(age=$ageYears, device_family)');
 
+    final seenDates = <String>{};
+    var daysScanned = 0;
     var daysScored = 0;
     var baselineTotal = 0;
     var newTotal = 0;
@@ -159,14 +146,17 @@ Future<String> replayWorkoutDetectionDb(
     var defragOrReclassTotal = 0;
     final tableRows = <String>[];
 
-    for (final date in sortedDates) {
-      final sub = daysByDate[date]!;
+    await _forEachDecodedDay(db, (date, sub) async {
+      seenDates.add(date);
+      daysScanned++;
+      if (!hasAnyMaxHrAnchor) return;
+
       final rhr = restingHrOverride ?? await _loadRestingHr(db, tables, date);
       if (rhr == null) {
         tableRows.add(
           '| $date | — | — | skipped (missing resting_hr) | — |',
         );
-        continue;
+        return;
       }
 
       final dayMaxHr = explicitMaxHr ??
@@ -175,7 +165,7 @@ Future<String> replayWorkoutDetectionDb(
         tableRows.add(
           '| $date | — | — | skipped (no max_hr) | — |',
         );
-        continue;
+        return;
       }
 
       daysScored++;
@@ -251,6 +241,18 @@ Future<String> replayWorkoutDetectionDb(
         '| $date | ${baseline.length} | ${updated.length} | '
         '$deltaCell | $labelsCell |',
       );
+    });
+
+    final archivedOnlyDays = tables.contains('substrate_archive')
+        ? await _countArchivedOnlyDays(db, seenDates)
+        : 0;
+
+    if (!hasAnyMaxHrAnchor) {
+      return _renderAbstainedReport(
+        dbPath: dbPath,
+        daysScanned: daysScanned,
+        archivedOnlyDays: archivedOnlyDays,
+      );
     }
 
     final buf = StringBuffer()
@@ -265,7 +267,7 @@ Future<String> replayWorkoutDetectionDb(
       ..writeln()
       ..writeln('## Summary')
       ..writeln()
-      ..writeln('- Days scanned: ${sortedDates.length}')
+      ..writeln('- Days scanned: $daysScanned')
       ..writeln('- Days scored: $daysScored')
       ..writeln('- Baseline bouts: $baselineTotal')
       ..writeln('- New bouts: $newTotal')
@@ -377,7 +379,12 @@ Future<_ProfileAnchors> _loadProfileAnchors(
 }
 
 Future<int?> _maxRecTs(Database db) async {
-  final rows = await db.rawQuery('SELECT MAX(rec_ts) AS m FROM decoded_onehz');
+  final cols = await _columnsOf(db, 'decoded_onehz');
+  final sourceClause = cols.contains('source') ? ' AND source IS NULL' : '';
+  final rows = await db.rawQuery(
+    'SELECT MAX(rec_ts) AS m FROM decoded_onehz '
+    'WHERE rec_ts > 0$sourceClause',
+  );
   if (rows.isEmpty) return null;
   return _asNum(rows.first['m'])?.toInt();
 }
@@ -433,10 +440,11 @@ Future<int?> _loadRestingHr(
       if (cols.contains('payload_json')) 'payload_json',
     ];
     if (selectCols.isNotEmpty) {
+      final skippedClause = cols.contains('skipped') ? ' AND skipped = 0' : '';
       final rows = await db.query(
         'day_result',
         columns: selectCols,
-        where: 'day_id = ?',
+        where: 'day_id = ?$skippedClause',
         whereArgs: [date],
         orderBy: cols.contains('algo_version') ? 'algo_version DESC' : null,
         limit: 1,
@@ -560,9 +568,25 @@ class _DayAccumulator {
       );
 }
 
-Future<Map<String, Substrate>> _loadDecodedDays(Database db) async {
+const int _kReplayPageSize = 50000;
+
+/// Streams `decoded_onehz` in bounded keyset pages (`pageSize` rows per query)
+/// ordered by `rec_ts ASC, rowid ASC`, invoking [onDay] as each local calendar
+/// day completes so peak RAM holds only ~1 day of 1 Hz rows even on
+/// multi-month backups.
+///
+/// Filters `rec_ts > 0` and (when the column exists) `source IS NULL` to match
+/// production `derivableSourceSql()` (`lib/data/db.dart:10789`), preventing
+/// stray `rec_ts = 0` (`1970-01-01`) rows and imported rows from collapsing
+/// `deviceFamily` to `null`.
+Future<void> _forEachDecodedDay(
+  Database db,
+  Future<void> Function(String date, Substrate sub) onDay, {
+  int pageSize = _kReplayPageSize,
+}) async {
   final cols = await _columnsOf(db, 'decoded_onehz');
   final selectCols = <String>[
+    'rowid AS _rid',
     'rec_ts',
     if (cols.contains('device_id')) 'device_id',
     if (cols.contains('hr')) 'hr',
@@ -575,20 +599,48 @@ Future<Map<String, Substrate>> _loadDecodedDays(Database db) async {
     if (cols.contains('hr_valid')) 'hr_valid',
     if (cols.contains('device_family')) 'device_family',
   ];
-  final rows = await db.rawQuery(
-    'SELECT ${selectCols.join(', ')} FROM decoded_onehz '
-    'WHERE rec_ts IS NOT NULL ORDER BY rec_ts ASC',
-  );
-  final accs = <String, _DayAccumulator>{};
-  for (final r in rows) {
-    final recTs = _asNum(r['rec_ts'])?.toInt();
-    if (recTs == null) continue;
-    final date = _formatDate(
-      DateTime.fromMillisecondsSinceEpoch(recTs * 1000),
+  final sourceClause = cols.contains('source') ? ' AND source IS NULL' : '';
+
+  var lastRecTs = 0;
+  var lastRowId = -1;
+  String? currentDate;
+  _DayAccumulator? currentAcc;
+
+  while (true) {
+    final rows = await db.rawQuery(
+      'SELECT ${selectCols.join(', ')} FROM decoded_onehz '
+      'WHERE rec_ts > 0$sourceClause '
+      'AND (rec_ts > ? OR (rec_ts = ? AND rowid > ?)) '
+      'ORDER BY rec_ts ASC, rowid ASC '
+      'LIMIT ?',
+      [lastRecTs, lastRecTs, lastRowId, pageSize],
     );
-    accs.putIfAbsent(date, _DayAccumulator.new).addRow(r);
+    if (rows.isEmpty) break;
+
+    for (final r in rows) {
+      final recTs = _asNum(r['rec_ts'])?.toInt();
+      final rid = _asNum(r['_rid'])?.toInt();
+      if (recTs == null || rid == null) continue;
+      lastRecTs = recTs;
+      lastRowId = rid;
+
+      final date = _formatDate(
+        DateTime.fromMillisecondsSinceEpoch(recTs * 1000),
+      );
+      if (currentDate != null && date != currentDate) {
+        await onDay(currentDate, currentAcc!.build());
+        currentAcc = null;
+      }
+      currentDate = date;
+      (currentAcc ??= _DayAccumulator()).addRow(r);
+    }
+
+    if (rows.length < pageSize) break;
   }
-  return {for (final e in accs.entries) e.key: e.value.build()};
+
+  if (currentDate != null && currentAcc != null) {
+    await onDay(currentDate, currentAcc.build());
+  }
 }
 
 class _DayDiff {

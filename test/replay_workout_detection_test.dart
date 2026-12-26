@@ -429,6 +429,65 @@ void main() {
     expect(report, contains('Newly caught (strength/walk/HIIT): 1'));
   });
 
+  test(
+      'ignores stray rec_ts=0, non-null source rows, and skipped=1 day_result rows',
+      () async {
+    final dbPath = await buildThreeDayGen5Db();
+    final db = await databaseFactoryFfi.openDatabase(dbPath);
+    final d3 = DateTime(2026, 12, 22, 8, 0);
+    final t3 = (d3.millisecondsSinceEpoch ~/ 1000 ~/ 60) * 60;
+
+    // Stray rec_ts = 0 row (would otherwise produce a bogus 1970-01-01 day).
+    await db.insert('decoded_onehz', {
+      'device_id': 'stray-zero',
+      'ts_ms': 0,
+      'rec_ts': 0,
+      'counter': 0,
+      'hr': 72,
+      'ax': 0.0,
+      'ay': 0.0,
+      'az': 1.0,
+      'device_family': 'gen5',
+    });
+
+    // Imported row on the gen5 brisk-walk day with a different device_family.
+    // Without `source IS NULL`, families.length becomes 2 -> deviceFamily = null,
+    // silently disabling gen5 step cadence & skin temp for the entire day.
+    await db.insert('decoded_onehz', {
+      'device_id': 'hc-import',
+      'ts_ms': (t3 + 600) * 1000,
+      'rec_ts': t3 + 600,
+      'counter': 0,
+      'hr': 95,
+      'ax': 0.0,
+      'ay': 0.0,
+      'az': 1.0,
+      'device_family': 'gen4',
+      'source': 'health_connect',
+    });
+
+    // Higher algo_version day_result marked skipped = 1 with a bogus RHR.
+    await db.insert('day_result', {
+      'day_id': _dateStr(d3),
+      'algo_version': 159,
+      'payload_json': '{}',
+      'computed_at': t3 + 10,
+      'rhr': 110.0,
+      'skipped': 1,
+    });
+    await db.close();
+
+    final report = await replayWorkoutDetectionDb(dbPath);
+
+    expect(report, isNot(contains('1970-01-01')));
+    expect(report, contains('Days scanned: 3'));
+    expect(report, contains('Days scored: 3'));
+    expect(
+      report,
+      matches(RegExp(r'\| 2026-12-22 \| 0 \| 1 \| \+1 .* \| .*walking.* \|')),
+    );
+  });
+
   test('replay step/skinTemp helpers match derivation_engine production parity',
       () {
     const baseMin = 29_000_000;
