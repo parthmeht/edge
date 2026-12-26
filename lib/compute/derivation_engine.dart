@@ -57,6 +57,7 @@ import '../notify/fired_keys.dart';
 import '../notify/notification_center.dart';
 import '../notify/notification_event.dart';
 import '../notify/tap_router.dart' show activitySuggestionRoute;
+import '../ui2/activity/catalogue.dart' show activityByName;
 import '../telemetry/firebase_bridge.dart';
 import '../telemetry/telemetry_service.dart';
 import 'crossday_pipeline.dart';
@@ -8369,12 +8370,22 @@ class DerivationEngine {
           // already declines it. One that could not be logged yet still asks.
           if (forceFinalize || !await activityStore.mayNotifyNew(suggestion)) continue;
           final nap = suggestion.kind == ActivityKind.nap;
+          final act = nap ? null : activityByName(suggestion.sport);
           await NotificationCenter.instance.emit(NotificationEvent(
             dedupeKey: '${day.date}:activity:${suggestion.id}',
             category: NotifCategory.reminders, priority: NotifPriority.normal,
             title: nap ? 'Did you nap?' : 'Did you work out?',
-            body: 'A possible ${nap ? 'nap' : 'workout'} is ready to review.',
+            body: nap
+                ? 'A possible nap is ready to review.'
+                : 'Possible ${act?.name ?? 'workout'} (${suggestion.durationMin} min)',
             date: day.date, route: activitySuggestionRoute(suggestion.id, suggestion.kind.name),
+            actions: nap
+                ? const []
+                : const [
+                    NotificationActionSpec(id: 'review', label: 'Review'),
+                    NotificationActionSpec(
+                        id: 'change_sport', label: 'Change sport'),
+                  ],
           ), allowPermissionPrompt: false);
         } catch (e) {
           _log('activity prompt failed for ${suggestion.id}: $e');

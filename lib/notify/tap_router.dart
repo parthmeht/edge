@@ -82,6 +82,10 @@ String routePath(String route) => Uri.tryParse(route)?.path ?? route;
 /// The bout/record id a deep link carries, or null when it carries none.
 String? routeId(String route) => Uri.tryParse(route)?.queryParameters['id'];
 
+/// Optional shade action a deep link carries (e.g. `action=edit`).
+String? routeAction(String route) =>
+    Uri.tryParse(route)?.queryParameters['action'];
+
 /// The medication reminder. Lands on the Medication checklist (Wellness,
 /// pushed over Health), the thing that records the dose — see
 /// `screenForRoute` in app.dart.

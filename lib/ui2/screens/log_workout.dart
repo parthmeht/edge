@@ -45,10 +45,20 @@ import '../../l10n/app_localizations.dart';
 import '../../l10n/date_text.dart';
 import '../../state/vitals_only.dart';
 import '../../state/app_state.dart';
+import '../../state/prefs.dart';
 import '../activity/catalogue.dart';
+import '../activity/exercise_picker.dart';
+import '../activity/routines.dart';
+import '../activity/summary.dart'
+    show
+        LoggedSet,
+        StrengthLog,
+        loadText,
+        showEditSetDialog,
+        strengthSetsToRows;
 import '../profile/profile.dart' show SetRow, settingsGroup;
 import '../ui2.dart';
-import 'home_screen.dart' show monthShortName, repoOf, weekdayShortName;
+import 'home_screen.dart' show monthShortName, repoOf, unitsOf, weekdayShortName;
 
 /// One detected bout, as this screen needs it. Built straight off a
 /// `workout_suggestions` row.
@@ -175,6 +185,10 @@ class _LogWorkoutState extends State<LogWorkout> {
   String? _failed;
   ActivitySuggestion? _suggestion;
   List<ActivitySuggestion> _mergeWith = const [];
+  final List<LoggedSet> _sets = [];
+  bool _setsModified = false;
+  late final List<List<String>> _routines =
+      decodeRoutines(Prefs.getString(Prefs.routines, ''));
 
   @override
   void initState() {
@@ -193,6 +207,81 @@ class _LogWorkoutState extends State<LogWorkout> {
     } else {
       _loadSpans();
     }
+  }
+
+  void _loadRoutine(List<String> keys) {
+    final existing = {for (final s in _sets) s.exerciseKey};
+    var added = false;
+    setState(() {
+      for (final key in keys) {
+        if (existing.add(key)) {
+          _sets.add(LoggedSet(key, 10, at: _start));
+          added = true;
+        }
+      }
+      if (added) _setsModified = true;
+    });
+  }
+
+  Future<void> _addExercise() async {
+    final key = await showExercisePicker(
+      context,
+      mode: _sets.isEmpty ? ExercisePickMode.choose : ExercisePickMode.add,
+      selectedKeys: {for (final s in _sets) s.exerciseKey},
+    );
+    if (key == null || !mounted) return;
+    _appendSetFor(key);
+  }
+
+  void _appendSetFor(String key) {
+    final prev = _sets.where((s) => s.exerciseKey == key).lastOrNull;
+    setState(() {
+      _sets.add(LoggedSet(
+        key,
+        prev?.reps ?? 10,
+        loadKg: prev?.loadKg,
+        rpe: prev?.rpe,
+        at: _start,
+      ));
+      _setsModified = true;
+    });
+  }
+
+  Future<void> _editSet(
+      LoggedSet s, int n, String exerciseKey, int setIndexInExercise) async {
+    final res = await showEditSetDialog(
+      context,
+      set: s,
+      setIndex: n,
+      units: unitsOf(context),
+    );
+    if (!mounted || res == null) return;
+    var idx = -1;
+    var count = 0;
+    for (var j = 0; j < _sets.length; j++) {
+      if (_sets[j].exerciseKey == exerciseKey) {
+        if (count == setIndexInExercise) {
+          idx = j;
+          break;
+        }
+        count++;
+      }
+    }
+    if (idx < 0) return;
+    setState(() {
+      if (res.deleted) {
+        _sets.removeAt(idx);
+      } else {
+        _sets[idx] = _sets[idx].copyWith(
+          loadKg: res.loadKg,
+          clearLoadKg: res.loadKg == null,
+          reps: res.reps,
+          rpe: res.rpe,
+          clearRpe: res.rpe == null,
+        );
+      }
+      _setsModified = true;
+    });
   }
 
   Future<void> _loadSpans() async {
@@ -315,8 +404,17 @@ class _LogWorkoutState extends State<LogWorkout> {
       _failed = null;
     });
     try {
+      final strengthRows =
+          _sets.isEmpty ? null : strengthSetsToRows(_sets);
       if (_suggestion case final suggestion?) {
-        await repo.confirmActivity(suggestion, startTs: _startSec, endTs: _endSec, workoutType: _activity.typeKey, mergeWith: _mergeWith);
+        await repo.confirmActivity(
+          suggestion,
+          startTs: _startSec,
+          endTs: _endSec,
+          workoutType: _activity.typeKey,
+          mergeWith: _mergeWith,
+          strengthSets: strengthRows,
+        );
         app?.insightsRevision.value++;
         if (mounted) nav.pop(true);
         return;
@@ -342,9 +440,16 @@ class _LogWorkoutState extends State<LogWorkout> {
               // the health store.
               source: widget.importedUuid != null
                   ? kScoredImportSessionSource
-                  : 'manual')
+                  : 'manual',
+              strengthSets: strengthRows)
           : await repo.setWorkoutWindow(widget.sessionId!,
               startTs: _startSec, endTs: _endSec);
+      if (widget.sessionId != null && _setsModified) {
+        await LocalDb.replaceStrengthSets(
+          widget.sessionId!,
+          strengthSetsToRows(_sets),
+        );
+      }
       if (widget.importedUuid case final uuid?) {
         if (!await replaceImportWithScored(repo, uuid, r)) {
           if (!mounted) return;
@@ -510,6 +615,10 @@ class _LogWorkoutState extends State<LogWorkout> {
                       chevron: false),
                 ]),
                 const SizedBox(height: S.x4),
+                if (supportsStrengthSets(_activity)) ...[
+                  ..._strengthSection(c, p, l),
+                  const SizedBox(height: S.x4),
+                ],
                 if (bad != null)
                   StatusCard(
                       l?.logWorkoutWindowInvalidTitle ?? 'That window will not save',
@@ -571,6 +680,182 @@ class _LogWorkoutState extends State<LogWorkout> {
         ),
       ),
     );
+  }
+
+  List<Widget> _strengthSection(
+    BuildContext c,
+    P p,
+    AppLocalizations? l,
+  ) {
+    final lang = Localizations.localeOf(c).languageCode;
+    final units = unitsOf(c);
+    final log = StrengthLog(_sets);
+    final exercises = log.exercises;
+    return [
+      if (_routines.isNotEmpty) ...[
+        Wrap(
+          spacing: S.x2,
+          runSpacing: S.x2,
+          children: [
+            for (final routine in _routines)
+              Pressable(
+                onTap: _saving ? null : () => _loadRoutine(routine),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: S.x3,
+                    vertical: S.x2,
+                  ),
+                  decoration: BoxDecoration(
+                    color: p.wash(_activity.color),
+                    borderRadius: R.rPill,
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        LucideIcons.dumbbell,
+                        size: 13,
+                        color: p.on(_activity.color),
+                      ),
+                      const SizedBox(width: S.x1),
+                      Flexible(
+                        child: Text(
+                          [
+                            for (final k in routine)
+                              exerciseByKey(k)?.labelFor(lang) ?? k,
+                          ].join(', '),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: F.cap.copyWith(
+                            color: p.on(_activity.color),
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+          ],
+        ),
+        const SizedBox(height: S.x3),
+      ],
+      for (final key in exercises) ...[
+        Builder(builder: (_) {
+          final rows = log.forExercise(key);
+          final label = exerciseByKey(key)?.labelFor(lang) ?? key;
+          return Section(
+            label,
+            Surface(
+              pad: const EdgeInsets.symmetric(horizontal: S.x4),
+              child: Column(
+                children: [
+                  for (var i = 0; i < rows.length; i++) ...[
+                    Pressable(
+                      onTap: _saving
+                          ? null
+                          : () => _editSet(rows[i], i + 1, key, i),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(vertical: S.x3),
+                        child: Row(
+                          children: [
+                            Container(
+                              width: 24,
+                              height: 24,
+                              alignment: Alignment.center,
+                              decoration: BoxDecoration(
+                                color: p.wash(C.purple),
+                                borderRadius: R.rSm,
+                              ),
+                              child: Text(
+                                '${i + 1}',
+                                style: F.over.copyWith(color: p.on(C.purple)),
+                              ),
+                            ),
+                            const SizedBox(width: S.x3),
+                            Expanded(
+                              child: Text(
+                                rows[i].loadKg == null
+                                    ? (l?.activitySummaryBodyweightReps(
+                                            rows[i].reps) ??
+                                        '${rows[i].reps} reps · bodyweight')
+                                    : '${loadText(c, rows[i].loadKg!, units)} × ${rows[i].reps}',
+                                style: F.body.copyWith(color: p.ink),
+                              ),
+                            ),
+                            if (rows[i].rpe != null) ...[
+                              Text(
+                                l?.activitySummaryRpeValue(rows[i].rpe!) ??
+                                    'RPE ${rows[i].rpe}',
+                                style: F.cap.copyWith(color: p.ink3),
+                              ),
+                              const SizedBox(width: S.x2),
+                            ],
+                            Icon(LucideIcons.pencil, size: 13, color: p.ink3),
+                          ],
+                        ),
+                      ),
+                    ),
+                    Divider(color: p.line, height: 1),
+                  ],
+                  Pressable(
+                    onTap: _saving ? null : () => _appendSetFor(key),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(vertical: S.x3),
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Icon(
+                            LucideIcons.plus,
+                            size: 16,
+                            color: p.on(_activity.color),
+                          ),
+                          const SizedBox(width: S.x2),
+                          Text(
+                            l?.activityLiveLogSet ?? 'Log set',
+                            style: F.body.copyWith(
+                              color: p.on(_activity.color),
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          );
+        }),
+        const SizedBox(height: S.x3),
+      ],
+      Surface(
+        child: Pressable(
+          onTap: _saving ? null : _addExercise,
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(
+                LucideIcons.plus,
+                size: 16,
+                color: p.on(_activity.color),
+              ),
+              const SizedBox(width: S.x2),
+              Text(
+                _sets.isEmpty
+                    ? (l?.activityExercisePickerChooseTitle ??
+                        'Choose exercise')
+                    : (l?.activityLiveAddExerciseTitle ?? 'Add exercise'),
+                style: F.body.copyWith(
+                  color: p.on(_activity.color),
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    ];
   }
 }
 

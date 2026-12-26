@@ -83,9 +83,15 @@ bool canMergeWorkouts(
 }
 
 class DetectedActivitiesScreen extends StatefulWidget {
-  const DetectedActivitiesScreen({super.key, this.focusId, this.preloaded});
+  const DetectedActivitiesScreen({
+    super.key,
+    this.focusId,
+    this.preloaded,
+    this.autoEdit = false,
+  });
   final String? focusId;
   final List<ActivitySuggestion>? preloaded;
+  final bool autoEdit;
   @override
   State<DetectedActivitiesScreen> createState() =>
       _DetectedActivitiesScreenState();
@@ -156,6 +162,7 @@ class _DetectedActivitiesScreenState extends State<DetectedActivitiesScreen>
   List<String> _run = const [];
   final _focusKey = GlobalKey();
   bool _focused = false;
+  bool _autoEdited = false;
   @override
   void initState() {
     super.initState();
@@ -184,12 +191,18 @@ class _DetectedActivitiesScreenState extends State<DetectedActivitiesScreen>
     final items = _model.items;
     if (!mounted || items == null) return;
     setState(() => _error = null);
-    if (!_focused && items.any((s) => s.id == widget.focusId)) {
+    final match = items.where((s) => s.id == widget.focusId).firstOrNull;
+    if (!_focused && match != null) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
         final target = _focusKey.currentContext;
         if (target != null) {
           _focused = true;
           Scrollable.ensureVisible(target);
+        }
+        if (widget.autoEdit && !_autoEdited) {
+          _autoEdited = true;
+          _edit(match);
         }
       });
     }
@@ -689,7 +702,8 @@ class ActivityProposalCard extends StatelessWidget {
     final l = AppLocalizations.of(c);
     final p = P.of(c);
     final nap = suggestion.kind == ActivityKind.nap;
-    final accent = nap ? C.domHealth : C.domMove;
+    final act = nap ? null : activityByName(suggestion.sport);
+    final accent = nap ? C.domHealth : (act?.color ?? C.domMove);
     final start = DateTime.fromMillisecondsSinceEpoch(
       suggestion.startTs * 1000,
     );
@@ -704,17 +718,25 @@ class ActivityProposalCard extends StatelessWidget {
           Row(
             children: [
               Icon(
-                nap ? LucideIcons.moon : LucideIcons.activity,
+                nap ? LucideIcons.moon : (act?.icon ?? LucideIcons.activity),
                 color: p.on(accent),
                 size: 20,
               ),
               const SizedBox(width: S.x2),
               Expanded(
-                child: Text(
-                  nap
-                      ? (l?.activityPossibleNap ?? 'Possible nap')
-                      : (l?.activityPossibleWorkout ?? 'Possible workout'),
-                  style: F.head.copyWith(color: p.ink),
+                child: Wrap(
+                  spacing: S.x2,
+                  runSpacing: S.x1,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Text(
+                      nap
+                          ? (l?.activityPossibleNap ?? 'Possible nap')
+                          : (l?.activityPossibleWorkout ?? 'Possible workout'),
+                      style: F.head.copyWith(color: p.ink),
+                    ),
+                    if (act != null) Pill(act.displayName(c), act.color),
+                  ],
                 ),
               ),
               if (highlighted)

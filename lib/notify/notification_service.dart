@@ -342,7 +342,18 @@ class NotificationService {
 
   void _onTap(NotificationResponse r) {
     final route = r.payload;
-    if (route != null && route.isNotEmpty) _taps.add(route);
+    if (route == null || route.isEmpty) return;
+    if (r.actionId == 'change_sport') {
+      final uri = Uri.tryParse(route);
+      if (uri != null) {
+        _taps.add(uri.replace(queryParameters: {
+          ...uri.queryParameters,
+          'action': 'edit',
+        }).toString());
+        return;
+      }
+    }
+    _taps.add(route);
   }
 
   /// If the app was launched by tapping a notification, replay its route once.
@@ -525,7 +536,11 @@ class NotificationService {
     }
   }
 
-  NotificationDetails _details(NotifCategory c) {
+  NotificationDetails _details(
+    NotifCategory c, {
+    List<NotificationActionSpec> actions = const [],
+    AppLocalizations? loc,
+  }) {
     final ch = _channelFor(c);
     return NotificationDetails(
       android: AndroidNotificationDetails(
@@ -543,6 +558,16 @@ class NotificationService {
         // DeviceAlerts/ChargeAlertPolicy; this just stops a redundant update
         // from making noise. iOS has no equivalent on DarwinNotificationDetails.
         onlyAlertOnce: c == NotifCategory.device,
+        actions: actions.isEmpty
+            ? null
+            : [
+                for (final a in actions)
+                  AndroidNotificationAction(
+                    a.id,
+                    osTextIn(loc, a.label),
+                    showsUserInterface: true,
+                  ),
+              ],
       ),
       iOS: const DarwinNotificationDetails(),
     );
@@ -577,7 +602,7 @@ class NotificationService {
         id,
         osTextIn(loc, e.title),
         e.body.isEmpty ? null : osTextIn(loc, e.body),
-        _details(e.category),
+        _details(e.category, actions: e.actions, loc: loc),
         payload: e.route,
       );
       return true;

@@ -2,6 +2,7 @@
 import 'package:flutter/foundation.dart' show TargetPlatform, defaultTargetPlatform;
 import 'package:flutter/widgets.dart';
 import 'package:intl/intl.dart' show NumberFormat;
+import '../ui2/activity/catalogue.dart' show activityByName, catalogueName;
 import 'app_localizations.dart';
 import 'sweep_text.dart';
 
@@ -49,6 +50,13 @@ String localizedJournalTag(AppLocalizations? l, String tag) {
 /// an exact-match lookup can never hit, so those are parsed back here.
 String localizedNotificationText(AppLocalizations? l, String text) {
   if (l == null || l.localeName == 'en') return text;
+  if (text == 'Review') return l.activityReview;
+  if (text == 'Change sport') return l.activityChangeSport;
+  final possible = RegExp(r'^Possible (.+) \((\d+) min\)$').firstMatch(text);
+  if (possible != null) {
+    final act = activityByName(possible[1]);
+    return '${act != null ? catalogueName(l, act.name) : l.activityPossibleWorkout} · ${l.activityLengthMinutes(int.parse(possible[2]!))}';
+  }
   final slept =
       RegExp(r'^Recovery (\d+), slept (\d+)h (\d+)m\.$').firstMatch(text);
   if (slept != null) {

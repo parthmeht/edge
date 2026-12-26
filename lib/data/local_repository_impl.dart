@@ -106,19 +106,24 @@ class LocalRepositoryImpl extends LocalRepository {
   Future<void> confirmActivity(ActivitySuggestion suggestion, {
     int? startTs, int? endTs, String? workoutType,
     List<ActivitySuggestion> mergeWith = const [],
+    List<Map<String, Object?>>? strengthSets,
   }) async {
     final start = startTs ?? suggestion.startTs;
     final end = endTs ?? suggestion.endTs;
     if (suggestion.kind == ActivityKind.workout) {
+      final sid = 'suggestion:${suggestion.id}';
       await _writeManualSession(startTs: start, endTs: end,
         type: workoutType ?? suggestion.sport ?? 'other',
-        validateAgainstId: 'suggestion:${suggestion.id}',
-        sessionId: 'suggestion:${suggestion.id}', suggestion: suggestion,
+        validateAgainstId: sid,
+        sessionId: sid, suggestion: suggestion,
         mergeWith: mergeWith);
+      if (strengthSets != null && strengthSets.isNotEmpty) {
+        await LocalDb.replaceStrengthSets(sid, strengthSets);
+      }
       // Best-effort and never throws; the session row is committed above. Not
       // awaited: on iOS it queues behind any HealthKit write already holding
       // the workout lock, and the confirm must not wait on that (#1173).
-      unawaited(HealthExporter.exportWorkoutId('suggestion:${suggestion.id}'));
+      unawaited(HealthExporter.exportWorkoutId(sid));
     } else {
       // The DB write stays inside the nap Health lock: a concurrently running
       // per-day export must not read the pre-confirm state.
@@ -3269,6 +3274,7 @@ class LocalRepositoryImpl extends LocalRepository {
     required int endTs,
     required String type,
     String source = 'manual',
+    List<Map<String, Object?>>? strengthSets,
   }) async {
     // A manual row's id is derived from its start second, so re-logging the
     // IDENTICAL window is an update of that row, not a collision with it. A
@@ -3297,7 +3303,7 @@ class LocalRepositoryImpl extends LocalRepository {
     final same = prior != null &&
         (prior['end_ts'] as num?)?.toInt() == endTs &&
         prior['type'] == type;
-    return _writeManualSession(
+    final res = await _writeManualSession(
       startTs: startTs,
       endTs: endTs,
       type: type,
@@ -3309,6 +3315,11 @@ class LocalRepositoryImpl extends LocalRepository {
           ? prior['id'] as String
           : (prior == null && !moved ? id : null),
     );
+    if (strengthSets != null && strengthSets.isNotEmpty) {
+      await LocalDb.replaceStrengthSets(
+          res['workout_id'] as String, strengthSets);
+    }
+    return res;
   }
 
   @override

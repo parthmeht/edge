@@ -62,6 +62,7 @@ class _Repo extends LocalRepository {
     int? endTs,
     String? workoutType,
     List<ActivitySuggestion> mergeWith = const [],
+    List<Map<String, Object?>>? strengthSets,
   }) async {
     if (confirmError case final e?) throw e;
     for (final want in [s, ...mergeWith]) {

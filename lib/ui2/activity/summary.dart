@@ -57,6 +57,7 @@ import '../screens/log_workout.dart' show appOf, bumpInsights;
 import '../theme.dart';
 import 'catalogue.dart';
 import 'conditions.dart';
+import 'exercise_picker.dart';
 import 'live.dart' show counterButton;
 import 'picker.dart';
 // The share card and this screen describe the same session, so they draw its
@@ -895,6 +896,7 @@ class ActivityResult {
   /// recorded route above all. Every field defaults to `this`, so enrichment
   /// can never silently drop the sets or the score the user typed.
   ActivityResult copyWith({
+    Activity? activity,
     String? sessionId,
     bool? dropped,
     double? rpe,
@@ -923,7 +925,7 @@ class ActivityResult {
     StrengthLog? strength,
   }) =>
       ActivityResult(
-        activity,
+        activity ?? this.activity,
         start: start,
         duration: duration,
         private: private,
@@ -1765,6 +1767,7 @@ class _ActivitySummaryState extends State<ActivitySummary> {
     // land on the route underneath (the picker is still mounted through its
     // exit transition), so only one pick may be in flight or land at all.
     var busy = false;
+    Activity? chosen;
     await Navigator.of(c).push(MaterialPageRoute(
       builder: (_) => ActivityPicker(onPick: (pc, newActivity) async {
         if (busy || picked) return;
@@ -1788,13 +1791,14 @@ class _ActivitySummaryState extends State<ActivitySummary> {
           return;
         }
         picked = true;
+        chosen = newActivity;
         if (!pc.mounted) {
-          // The picker was left while the write was queued, so the push
-          // above already returned with picked false. Refresh and leave this
-          // stale screen here instead, but only if it is still on top.
           if (c.mounted) {
             bumpInsights(c);
-            if (ModalRoute.of(c)?.isCurrent ?? false) Navigator.of(c).pop();
+            setState(() {
+              _rated = r.copyWith(activity: newActivity);
+              tab = tab.clamp(0, _tabs.length - 1);
+            });
           }
           return;
         }
@@ -1802,7 +1806,12 @@ class _ActivitySummaryState extends State<ActivitySummary> {
         Navigator.of(pc).pop();
       }),
     ));
-    if (c.mounted && picked) Navigator.of(c).pop();
+    if (c.mounted && picked && chosen != null) {
+      setState(() {
+        _rated = r.copyWith(activity: chosen);
+        tab = tab.clamp(0, _tabs.length - 1);
+      });
+    }
   }
 
   /// Guards a double tap from posting the same session twice at once. A
@@ -2449,19 +2458,20 @@ class _ActivitySummaryState extends State<ActivitySummary> {
       // the screen at all, and a blank overview reads as a bug rather than as
       // an empty log.
       case Arch.strength:
-        return r.strength.isEmpty
-            ? [
-                StatusCard(
-                  l?.activitySummaryNoSetsTitle ?? 'No sets logged',
-                  l?.activitySummaryNoSetsBody ??
-                      'Nothing was entered for this session, so there is no '
-                          'load and no volume to total.',
-                  icon: LucideIcons.dumbbell,
-                ),
-              ]
-            : const [];
+        return [
+          if (r.strength.isEmpty)
+            StatusCard(
+              l?.activitySummaryNoSetsTitle ?? 'No sets logged',
+              l?.activitySummaryNoSetsBody ??
+                  'Nothing was entered for this session, so there is no '
+                      'load and no volume to total.',
+              icon: LucideIcons.dumbbell,
+            ),
+          if (r.sessionId != null) _addExerciseButton(c, p),
+        ];
 
       case Arch.interval:
+        final hybrid = supportsStrengthSets(a) && r.sessionId != null;
         if (r.rounds.isEmpty) {
           return [
             StatusCard(
@@ -2469,6 +2479,8 @@ class _ActivitySummaryState extends State<ActivitySummary> {
               l?.activitySummaryNoRoundsBody ?? '0 rounds logged.',
               icon: LucideIcons.timer,
             ),
+            if (hybrid) ..._strengthExercisesList(c, p),
+            if (hybrid) _addExerciseButton(c, p),
           ];
         }
         final peak = r.rounds
@@ -2501,6 +2513,8 @@ class _ActivitySummaryState extends State<ActivitySummary> {
               ),
             ),
           ),
+          if (hybrid) ..._strengthExercisesList(c, p),
+          if (hybrid) _addExerciseButton(c, p),
         ];
 
       case Arch.flow:
@@ -3159,50 +3173,30 @@ class _ActivitySummaryState extends State<ActivitySummary> {
         ];
 
       case Arch.strength:
-        if (r.strength.isEmpty) {
-          return [
+        return [
+          if (r.strength.isEmpty)
             StatusCard(
               l?.activitySummaryNoSetsTitle ?? 'No sets logged',
               l?.activitySummarySetsLoggedZero ?? '0 sets logged.',
               icon: LucideIcons.dumbbell,
-            ),
-          ];
-        }
-        return [
-          for (final key in r.strength.exercises) ...[
-            Section(
-              exerciseByKey(key)
-                      ?.labelFor(Localizations.localeOf(c).languageCode) ??
-                  key,
-              Surface(
-                pad: const EdgeInsets.symmetric(horizontal: S.x4),
-                child: Column(children: [
-                  for (var i = 0;
-                      i < r.strength.forExercise(key).length;
-                      i++) ...[
-                    _setRow(
-                        p, i + 1, r.strength.forExercise(key)[i], key, i),
-                    if (i < r.strength.forExercise(key).length - 1)
-                      Divider(color: p.line, height: 1),
-                  ],
-                ]),
-              ),
-              action: l?.strengthProgressAction ?? 'Progress',
-              onAction: () => Navigator.of(c).push(MaterialPageRoute<void>(
-                  builder: (_) => ExerciseProgressScreen(key))),
-            ),
-          ],
+            )
+          else
+            ..._strengthExercisesList(c, p),
+          if (r.sessionId != null) _addExerciseButton(c, p),
         ];
 
       case Arch.interval:
-        if (r.rounds.isEmpty) {
-          return [
+        final hybrid = supportsStrengthSets(a) && r.sessionId != null;
+        return [
+          if (r.rounds.isEmpty)
             StatusCard(l?.activitySummaryNoRoundsTitle ?? 'No rounds recorded',
                 l?.activitySummaryNoRoundsBody ?? '0 rounds logged.',
-                icon: LucideIcons.timer),
-          ];
-        }
-        return _roundsTable(c, p);
+                icon: LucideIcons.timer)
+          else
+            ..._roundsTable(c, p),
+          if (hybrid && !r.strength.isEmpty) ..._strengthExercisesList(c, p),
+          if (hybrid) _addExerciseButton(c, p),
+        ];
 
       case Arch.laps:
         if (r.lapSecs.isEmpty) {
@@ -3270,46 +3264,121 @@ class _ActivitySummaryState extends State<ActivitySummary> {
     }
   }
 
-  Future<void> _editSet(LoggedSet s, int n,
-      [String? exerciseKey, int? setIndexInExercise]) async {
-    // A retry is writing the sets as they were; an edit now would not be in it.
-    if (_saving) return;
+  List<Widget> _strengthExercisesList(BuildContext c, P p) {
+    final l = AppLocalizations.of(c);
+    final lang = Localizations.localeOf(c).languageCode;
+    return [
+      for (final key in r.strength.exercises) ...[
+        Section(
+          exerciseByKey(key)?.labelFor(lang) ?? key,
+          Surface(
+            pad: const EdgeInsets.symmetric(horizontal: S.x4),
+            child: Column(children: [
+              for (var i = 0; i < r.strength.forExercise(key).length; i++) ...[
+                _setRow(p, i + 1, r.strength.forExercise(key)[i], key, i),
+                Divider(color: p.line, height: 1),
+              ],
+              if (r.sessionId != null)
+                Pressable(
+                  onTap: _saving ? null : () => _appendSetFor(key),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: S.x3),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Icon(LucideIcons.plus, size: 16, color: p.on(a.color)),
+                        const SizedBox(width: S.x2),
+                        Text(
+                          l?.activityLiveLogSet ?? 'Log set',
+                          style: F.body.copyWith(
+                            color: p.on(a.color),
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+            ]),
+          ),
+          action: l?.strengthProgressAction ?? 'Progress',
+          onAction: () => Navigator.of(c).push(MaterialPageRoute<void>(
+              builder: (_) => ExerciseProgressScreen(key))),
+        ),
+      ],
+    ];
+  }
+
+  Widget _addExerciseButton(BuildContext c, P p) {
+    final l = AppLocalizations.of(c);
+    return Padding(
+      padding: const EdgeInsets.only(top: S.x3),
+      child: Surface(
+        child: Pressable(
+          onTap: _saving ? null : _addExerciseAndSet,
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(LucideIcons.plus, size: 16, color: p.on(a.color)),
+              const SizedBox(width: S.x2),
+              Text(
+                l?.activityLiveAddExerciseTitle ?? 'Add exercise',
+                style: F.body.copyWith(
+                  color: p.on(a.color),
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _addExerciseAndSet() async {
+    if (_saving || r.sessionId == null) return;
+    final key = await showExercisePicker(
+      context,
+      mode: ExercisePickMode.add,
+      selectedKeys: r.strength.exercises.toSet(),
+    );
+    if (!mounted || key == null) return;
+    final seed = LoggedSet(key, 10, at: r.start);
     final res = await showEditSetDialog(
       context,
-      set: s,
-      setIndex: n,
+      set: seed,
+      setIndex: r.strength.forExercise(key).length + 1,
       units: _u,
     );
-    if (!mounted || res == null) return;
-    final updated = List<LoggedSet>.of(r.strength.sets);
-    var idx = -1;
-    if (exerciseKey != null && setIndexInExercise != null) {
-      var count = 0;
-      for (var j = 0; j < updated.length; j++) {
-        if (updated[j].exerciseKey == exerciseKey) {
-          if (count == setIndexInExercise) {
-            idx = j;
-            break;
-          }
-          count++;
-        }
-      }
-    }
-    if (idx < 0) idx = updated.indexOf(s);
-    if (idx < 0) return;
-    if (res.deleted) {
-      updated.removeAt(idx);
-    } else {
-      updated[idx] = updated[idx].copyWith(
+    if (!mounted || res == null || res.deleted) return;
+    final updated = List<LoggedSet>.of(r.strength.sets)
+      ..add(seed.copyWith(
         loadKg: res.loadKg,
         clearLoadKg: res.loadKg == null,
         reps: res.reps,
         rpe: res.rpe,
         clearRpe: res.rpe == null,
-      );
-    }
+      ));
     setState(() => _rated = r.copyWith(strength: StrengthLog(updated)));
+    await _persistStrengthSets(updated);
+  }
 
+  Future<void> _appendSetFor(String exerciseKey) async {
+    if (_saving || r.sessionId == null) return;
+    final prev = r.strength.forExercise(exerciseKey).lastOrNull;
+    final next = LoggedSet(
+      exerciseKey,
+      prev?.reps ?? 10,
+      loadKg: prev?.loadKg,
+      rpe: prev?.rpe,
+      at: r.start,
+    );
+    final updated = List<LoggedSet>.of(r.strength.sets)..add(next);
+    setState(() => _rated = r.copyWith(strength: StrengthLog(updated)));
+    await _persistStrengthSets(updated);
+  }
+
+  Future<void> _persistStrengthSets(List<LoggedSet> updated) async {
     final sid = r.sessionId;
     // Taken before the write: leaving this screen meanwhile must not lose the
     // signal that tells the others to read the sets again.
@@ -3355,6 +3424,48 @@ class _ActivitySummaryState extends State<ActivitySummary> {
         }
       }
     }
+  }
+
+  Future<void> _editSet(LoggedSet s, int n,
+      [String? exerciseKey, int? setIndexInExercise]) async {
+    // A retry is writing the sets as they were; an edit now would not be in it.
+    if (_saving) return;
+    final res = await showEditSetDialog(
+      context,
+      set: s,
+      setIndex: n,
+      units: _u,
+    );
+    if (!mounted || res == null) return;
+    final updated = List<LoggedSet>.of(r.strength.sets);
+    var idx = -1;
+    if (exerciseKey != null && setIndexInExercise != null) {
+      var count = 0;
+      for (var j = 0; j < updated.length; j++) {
+        if (updated[j].exerciseKey == exerciseKey) {
+          if (count == setIndexInExercise) {
+            idx = j;
+            break;
+          }
+          count++;
+        }
+      }
+    }
+    if (idx < 0) idx = updated.indexOf(s);
+    if (idx < 0) return;
+    if (res.deleted) {
+      updated.removeAt(idx);
+    } else {
+      updated[idx] = updated[idx].copyWith(
+        loadKg: res.loadKg,
+        clearLoadKg: res.loadKg == null,
+        reps: res.reps,
+        rpe: res.rpe,
+        clearRpe: res.rpe == null,
+      );
+    }
+    setState(() => _rated = r.copyWith(strength: StrengthLog(updated)));
+    await _persistStrengthSets(updated);
   }
 
   Widget _setRow(P p, int n, LoggedSet s,

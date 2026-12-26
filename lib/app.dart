@@ -573,7 +573,10 @@ Widget? screenForRoute(String route) => switch (routePath(route)) {
       // The detected bout, with the three answers to it: log it, adjust the
       // times first, or say it never happened. PUSHED by `_consume`, so every
       // tap builds a fresh one and the id reaches it.
-      kRouteDetectedActivities => DetectedActivitiesScreen(focusId: routeId(route)),
+      kRouteDetectedActivities => DetectedActivitiesScreen(
+        focusId: routeId(route),
+        autoEdit: routeAction(route) == 'edit',
+      ),
       kRouteWorkoutSuggestion =>
         WorkoutSuggestionScreen(focusId: routeId(route)),
       // Battery, band and sources all live behind this one.

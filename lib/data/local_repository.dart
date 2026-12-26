@@ -62,6 +62,7 @@ abstract class LocalRepository {
   Future<void> confirmActivity(ActivitySuggestion suggestion, {
     int? startTs, int? endTs, String? workoutType,
     List<ActivitySuggestion> mergeWith = const [],
+    List<Map<String, Object?>>? strengthSets,
   }) => throw UnimplementedError('confirmActivity');
   Future<void> discardActivity(ActivitySuggestion suggestion) =>
       throw UnimplementedError('discardActivity');
@@ -303,6 +304,7 @@ abstract class LocalRepository {
     required int endTs,
     required String type,
     String source = 'manual',
+    List<Map<String, Object?>>? strengthSets,
   }) => throw UnimplementedError('re-layer: logManualWorkout');
 
   /// Retime an existing session and re-score it over the new window. Used to
