@@ -45,6 +45,11 @@ fun signingValue(propKey: String, envKey: String): String? =
 val hasReleaseSigning =
     signingValue("storeFile", "ANDROID_KEYSTORE_PATH") != null
 
+val appIdSuffix = System.getenv("OPENSTRAP_APP_ID_SUFFIX")?.trim().orEmpty()
+val appDisplayLabel = System.getenv("OPENSTRAP_APP_LABEL")?.trim()
+    ?.takeIf { it.isNotEmpty() }
+    ?: if (appIdSuffix.isNotEmpty()) "Edge Dev" else "Edge"
+
 android {
     namespace = "wtf.openstrap.openstrap_edge"
     compileSdk = flutter.compileSdkVersion
@@ -64,6 +69,10 @@ android {
     defaultConfig {
         // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
         applicationId = "wtf.openstrap.openstrap_edge"
+        if (appIdSuffix.isNotEmpty()) {
+            applicationIdSuffix = appIdSuffix
+        }
+        manifestPlaceholders["appLabel"] = appDisplayLabel
         // You can update the following values to match your application needs.
         // For more information, see: https://flutter.dev/to/review-gradle-config.
         minSdk = maxOf(26, flutter.minSdkVersion) // Health Connect requires API 26+
