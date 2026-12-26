@@ -340,20 +340,28 @@ class NotificationService {
     _inited = true;
   }
 
-  void _onTap(NotificationResponse r) {
-    final route = r.payload;
-    if (route == null || route.isEmpty) return;
-    if (r.actionId == 'change_sport') {
+  /// Maps a notification tap or shade-action response onto the deep-link route
+  /// string. Appends `action=edit` when the user tapped Android's
+  /// `change_sport` shade action, on both warm taps and cold launches.
+  @visibleForTesting
+  static String? routeFromResponse(NotificationResponse? r) {
+    final route = r?.payload;
+    if (route == null || route.isEmpty) return null;
+    if (r?.actionId == 'change_sport') {
       final uri = Uri.tryParse(route);
       if (uri != null) {
-        _taps.add(uri.replace(queryParameters: {
+        return uri.replace(queryParameters: {
           ...uri.queryParameters,
           'action': 'edit',
-        }).toString());
-        return;
+        }).toString();
       }
     }
-    _taps.add(route);
+    return route;
+  }
+
+  void _onTap(NotificationResponse r) {
+    final route = routeFromResponse(r);
+    if (route != null) _taps.add(route);
   }
 
   /// If the app was launched by tapping a notification, replay its route once.
@@ -361,8 +369,8 @@ class NotificationService {
     try {
       final d = await _plugin.getNotificationAppLaunchDetails();
       if (d?.didNotificationLaunchApp ?? false) {
-        final route = d?.notificationResponse?.payload;
-        if (route != null && route.isNotEmpty) _taps.add(route);
+        final route = routeFromResponse(d?.notificationResponse);
+        if (route != null) _taps.add(route);
       }
     } catch (_) {}
   }

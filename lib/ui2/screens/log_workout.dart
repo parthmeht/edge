@@ -186,7 +186,6 @@ class _LogWorkoutState extends State<LogWorkout> {
   ActivitySuggestion? _suggestion;
   List<ActivitySuggestion> _mergeWith = const [];
   final List<LoggedSet> _sets = [];
-  bool _setsModified = false;
   late final List<List<String>> _routines =
       decodeRoutines(Prefs.getString(Prefs.routines, ''));
 
@@ -211,15 +210,12 @@ class _LogWorkoutState extends State<LogWorkout> {
 
   void _loadRoutine(List<String> keys) {
     final existing = {for (final s in _sets) s.exerciseKey};
-    var added = false;
     setState(() {
       for (final key in keys) {
         if (existing.add(key)) {
           _sets.add(LoggedSet(key, 10, at: _start));
-          added = true;
         }
       }
-      if (added) _setsModified = true;
     });
   }
 
@@ -243,7 +239,6 @@ class _LogWorkoutState extends State<LogWorkout> {
         rpe: prev?.rpe,
         at: _start,
       ));
-      _setsModified = true;
     });
   }
 
@@ -280,7 +275,6 @@ class _LogWorkoutState extends State<LogWorkout> {
           clearRpe: res.rpe == null,
         );
       }
-      _setsModified = true;
     });
   }
 
@@ -405,7 +399,9 @@ class _LogWorkoutState extends State<LogWorkout> {
     });
     try {
       final strengthRows =
-          _sets.isEmpty ? null : strengthSetsToRows(_sets);
+          supportsStrengthSets(_activity) && _sets.isNotEmpty
+              ? strengthSetsToRows(_sets)
+              : null;
       if (_suggestion case final suggestion?) {
         await repo.confirmActivity(
           suggestion,
@@ -444,12 +440,6 @@ class _LogWorkoutState extends State<LogWorkout> {
               strengthSets: strengthRows)
           : await repo.setWorkoutWindow(widget.sessionId!,
               startTs: _startSec, endTs: _endSec);
-      if (widget.sessionId != null && _setsModified) {
-        await LocalDb.replaceStrengthSets(
-          widget.sessionId!,
-          strengthSetsToRows(_sets),
-        );
-      }
       if (widget.importedUuid case final uuid?) {
         if (!await replaceImportWithScored(repo, uuid, r)) {
           if (!mounted) return;
@@ -615,7 +605,7 @@ class _LogWorkoutState extends State<LogWorkout> {
                       chevron: false),
                 ]),
                 const SizedBox(height: S.x4),
-                if (supportsStrengthSets(_activity)) ...[
+                if (!retime && supportsStrengthSets(_activity)) ...[
                   ..._strengthSection(c, p, l),
                   const SizedBox(height: S.x4),
                 ],

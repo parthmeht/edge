@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:openstrap_edge/compute/manual_session.dart';
 import 'package:openstrap_edge/data/local_repository.dart';
@@ -6,6 +7,7 @@ import 'package:openstrap_edge/l10n/app_localizations.dart';
 import 'package:openstrap_edge/l10n/display_text.dart';
 import 'package:openstrap_edge/models/activity_suggestion.dart';
 import 'package:openstrap_edge/notify/notification_event.dart';
+import 'package:openstrap_edge/notify/notification_service.dart';
 import 'package:openstrap_edge/notify/tap_router.dart';
 import 'package:openstrap_edge/state/app_state.dart';
 import 'package:openstrap_edge/state/prefs.dart';
@@ -267,5 +269,106 @@ void main() {
       );
       expect(find.text('Add exercise'), findsWidgets, reason: sport);
     }
+  });
+
+  test('NotificationService.routeFromResponse appends action=edit for change_sport',
+      () {
+    const payload = '/activities/review?id=w1&kind=workout';
+    final editRoute = NotificationService.routeFromResponse(
+      const NotificationResponse(
+        notificationResponseType:
+            NotificationResponseType.selectedNotificationAction,
+        actionId: 'change_sport',
+        payload: payload,
+      ),
+    );
+    expect(editRoute, isNotNull);
+    expect(routePath(editRoute!), kRouteDetectedActivities);
+    expect(routeId(editRoute), 'w1');
+    expect(routeAction(editRoute), 'edit');
+
+    final reviewRoute = NotificationService.routeFromResponse(
+      const NotificationResponse(
+        notificationResponseType:
+            NotificationResponseType.selectedNotificationAction,
+        actionId: 'review',
+        payload: payload,
+      ),
+    );
+    expect(reviewRoute, payload);
+    expect(routeAction(reviewRoute!), isNull);
+
+    expect(NotificationService.routeFromResponse(null), isNull);
+    expect(
+      NotificationService.routeFromResponse(
+        const NotificationResponse(
+          notificationResponseType:
+              NotificationResponseType.selectedNotification,
+          payload: '',
+        ),
+      ),
+      isNull,
+    );
+  });
+
+  testWidgets('LogWorkout hides strength section in retime mode', (t) async {
+    final start = DateTime(2026, 12, 26, 10);
+    await _pumpApp(
+      t,
+      home: LogWorkout(
+        sessionId: 's1',
+        start: start,
+        end: start.add(const Duration(minutes: 45)),
+        activity: activityByName('Weight training'),
+      ),
+      repo: _CaptureRepo(),
+    );
+
+    expect(find.text('Choose exercise'), findsNothing);
+    expect(find.text('Add exercise'), findsNothing);
+    expect(find.text('Log set'), findsNothing);
+  });
+
+  testWidgets(
+      'LogWorkout passes null strengthSets after switching from Weight training to Running',
+      (t) async {
+    final s = _workoutSuggestion(id: 'w1', sport: 'weight_training');
+    final repo = _CaptureRepo(items: [s]);
+
+    await _pumpApp(
+      t,
+      home: LogWorkout(
+        suggestion: s,
+        start: DateTime.fromMillisecondsSinceEpoch(s.startTs * 1000),
+        end: DateTime.fromMillisecondsSinceEpoch(s.endTs * 1000),
+        activity: activityByName('Weight training'),
+        title: 'Edit workout',
+      ),
+      repo: repo,
+    );
+
+    await t.tap(find.text('Choose exercise'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Bench press').first);
+    await t.pumpAndSettle();
+    expect(find.text('Log set'), findsOneWidget);
+
+    // Switch sport to Running (does not support strength sets).
+    await t.tap(find.text('Activity'));
+    await t.pumpAndSettle();
+    await t.enterText(find.byType(TextField), 'Running');
+    await t.pumpAndSettle();
+    await t.tap(find.text('Running').last);
+    await t.pumpAndSettle();
+
+    expect(find.text('Choose exercise'), findsNothing);
+    expect(find.text('Add exercise'), findsNothing);
+
+    await t.tap(find.text('Save and confirm'));
+    await t.pumpAndSettle();
+
+    expect(repo.confirmedSuggestion?.id, 'w1');
+    expect(repo.confirmedType, 'running');
+    expect(repo.confirmedSets, isNull);
   });
 }
