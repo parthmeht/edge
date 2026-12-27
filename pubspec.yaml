@@ -562,7 +562,7 @@ dependencies:
       # figure, fitness age and running-pace-only estimate (#124-#126), which
       # were pinned alone at 7541a54 until the sleep changes shipped with them.
       # FORK PIN (personal/dev): parthmeht/analytics feat/workout-detection-and-sport-classifier
-      ref: 3b250ce771b4ee4101da24fc95ba6d9014e297ea
+      ref: 572e0463a5e3490c4d115c674a50697d6eaeefe3
 
   # BLE — flutter_blue_plus is the maintained cross-platform GATT client.
   flutter_blue_plus: ^1.36.8

@@ -1057,8 +1057,8 @@ packages:
     dependency: "direct main"
     description:
       path: "."
-      ref: "3b250ce771b4ee4101da24fc95ba6d9014e297ea"
-      resolved-ref: "3b250ce771b4ee4101da24fc95ba6d9014e297ea"
+      ref: "572e0463a5e3490c4d115c674a50697d6eaeefe3"
+      resolved-ref: "572e0463a5e3490c4d115c674a50697d6eaeefe3"
       url: "https://github.com/parthmeht/analytics.git"
     source: git
     version: "1.0.0"
