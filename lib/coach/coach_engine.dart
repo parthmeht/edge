@@ -704,6 +704,14 @@ class CoachEngine {
     return host == 'anthropic.com' || host.endsWith('.anthropic.com');
   }
 
+  /// True when [base]'s host is Google's Generative Language API
+  /// (`generativelanguage.googleapis.com`). Domain-checked so lookalike hosts
+  /// do not trigger Gemini-specific wire normalization.
+  static bool isGeminiHost(String base) {
+    final host = (Uri.tryParse(base)?.host ?? '').toLowerCase();
+    return host == 'generativelanguage.googleapis.com';
+  }
+
   /// A key and a chat only go over https, or over http to a host on this
   /// network. Checked before every request, not just on save: the model list
   /// is fetched for an address that is not saved yet.
@@ -735,8 +743,9 @@ class CoachEngine {
     // anthropic-version (a bearer token is rejected) and paginates with
     // has_more/last_id, but its response shape (data[].id) matches OpenAI's.
     final isAnthropic = api == CoachApi.messages || _isAnthropicHost(b);
+    final isGemini = !isAnthropic && isGeminiHost(b);
     final c = client ?? http.Client();
-    final ids = <String>[];
+    var ids = <String>[];
     final seen = <String>{};
     String? after;
     try {
@@ -764,6 +773,10 @@ class CoachEngine {
       final data = (j['data'] as List?) ?? const [];
       ids.addAll(data
           .map((e) => (e as Map)['id']?.toString() ?? '')
+          .where((s) => s.isNotEmpty)
+          .map((id) => isGemini && id.startsWith('models/')
+              ? id.substring('models/'.length)
+              : id)
           .where((s) => s.isNotEmpty));
       after = (isAnthropic && j['has_more'] == true) ? j['last_id']?.toString() : null;
       // A cursor that doesn't move (or a runaway listing) would page forever:
@@ -775,6 +788,7 @@ class CoachEngine {
     } finally {
       if (client == null) c.close();
     }
+    if (isGemini) ids = ids.toSet().toList();
     ids.sort();
     return ids;
   }
@@ -842,6 +856,10 @@ class CoachEngine {
           '_responses_model': reply['_responses_model'],
         if (reply['_responses_api_base'] is String)
           '_responses_api_base': reply['_responses_api_base'],
+        if (reply['extra_content'] is Map)
+          'extra_content': reply['extra_content'],
+        if (reply['_chat_api_base'] is String)
+          '_chat_api_base': reply['_chat_api_base'],
       };
 
       if (toolCalls.isEmpty) {
@@ -993,6 +1011,21 @@ class CoachEngine {
     return major >= 5; // sonnet, haiku
   }
 
+  static final RegExp _geminiNoSamplingLeaf = RegExp(
+    r'^gemini-(?:helium|hydrogen|neon|carbon|argon|(?:[3-9]|\d{2,})(?:[-.]|$))',
+  );
+
+  /// True when [model] is a Gemini 3+ / 4 / Helium-family model whose official
+  /// guidance omits sampling parameters (`temperature`, `top_p`, `top_k`) in
+  /// favor of internal dynamic-thinking sampling. Matches case-insensitively on
+  /// the trailing path segment so bare, `models/…`, and OpenRouter `google/…`
+  /// IDs behave identically while Gemini 1.x/2.x, Gemma, and non-Gemini models
+  /// keep their sampling parameters. Public for tests.
+  static bool geminiOmitsSampling(String model) {
+    final leaf = model.trim().toLowerCase().split('/').last;
+    return _geminiNoSamplingLeaf.hasMatch(leaf);
+  }
+
   /// THE one provider POST. Every LLM call in the app
   /// (the coach tool loop, the daily briefings, the journal chat) goes through
   /// here so there is exactly ONE provider client + error contract. Returns the
@@ -1029,15 +1062,31 @@ class CoachEngine {
     try {
       body = switch (api) {
         CoachApi.responses => CoachResponses.request(body, apiBase: replayBase),
-        CoachApi.chatCompletions => CoachChatCompletions.request(body),
+        CoachApi.chatCompletions =>
+          CoachChatCompletions.request(body, apiBase: replayBase),
         CoachApi.messages => CoachMessages.request(body),
       };
       if (chatgpt) body = chatGptRequest(body);
-      // Recent Claude models reject sampling params with a 400, on Anthropic's
-      // own endpoint and through any pass-through provider alike. Strip them for
-      // exactly those model versions; older Claude models and every other
-      // provider keep their sampling params untouched.
-      if (claudeRejectsSampling(body['model'] as String? ?? '')) {
+      if (api == CoachApi.chatCompletions && isGeminiHost(apiBase)) {
+        final rawModel = body['model'];
+        final normalizedModel =
+            rawModel is String && rawModel.startsWith('models/')
+                ? rawModel.substring('models/'.length)
+                : rawModel;
+        body = {
+          ...body,
+          if (normalizedModel != rawModel) 'model': normalizedModel,
+          if (body['tools'] is List)
+            'tools': _geminiTools(body['tools'] as List),
+        };
+      }
+      // Recent Claude models reject sampling params with a 400, and Gemini
+      // 3+/4/Helium models omit sampling in favor of dynamic-thinking defaults,
+      // on the provider's own endpoint and through pass-through routers alike.
+      // Older models and every other provider keep their sampling params.
+      final effectiveModel = body['model'] as String? ?? '';
+      if (claudeRejectsSampling(effectiveModel) ||
+          geminiOmitsSampling(effectiveModel)) {
         body = {...body}
           ..remove('temperature')
           ..remove('top_p')
@@ -1105,7 +1154,7 @@ class CoachEngine {
         CoachApi.responses => CoachResponses.reply(
             j.cast<String, dynamic>(), model, apiBase: replayBase),
         CoachApi.chatCompletions => CoachChatCompletions.reply(
-            j.cast<String, dynamic>()),
+            j.cast<String, dynamic>(), apiBase: replayBase),
         CoachApi.messages => CoachMessages.reply(j.cast<String, dynamic>()),
       };
     } on FormatException catch (e) {
@@ -1478,6 +1527,181 @@ class CoachEngine {
   }
 
   // ── tool schema (OpenAI format) ───────────────────────────────────────────────
+  static const List<String> _geminiJournalFieldKeys = [
+    'mood',
+    'sleep_quality',
+    'energy',
+    'stress',
+    'soreness',
+    'water_ml',
+    'caffeine_mg',
+    'alcohol_units',
+    'screens_min',
+    'weight_kg',
+  ];
+
+  static const Map<String, Map<String, dynamic>> _geminiRenderProperties = {
+    'type': {'type': 'string'},
+    'title': {'type': 'string'},
+    'unit': {'type': 'string'},
+    'note': {'type': 'string'},
+    'x_labels': {
+      'type': 'array',
+      'items': {'type': 'string'},
+    },
+    'series': {
+      'type': 'array',
+      'items': {
+        'type': 'object',
+        'properties': {
+          'name': {'type': 'string'},
+          'values': {
+            'type': 'array',
+            'items': {'type': 'number', 'nullable': true},
+          },
+        },
+      },
+    },
+    'segments': {
+      'type': 'array',
+      'items': {
+        'type': 'object',
+        'properties': {
+          'start': {'type': 'number'},
+          'end': {'type': 'number'},
+          'stage': {'type': 'string'},
+        },
+      },
+    },
+    'zones': {
+      'type': 'array',
+      'items': {'type': 'number'},
+    },
+    'value': {'type': 'number'},
+    'min': {'type': 'number'},
+    'max': {'type': 'number'},
+    'cards': {
+      'type': 'array',
+      'items': {
+        'type': 'object',
+        'properties': {
+          'label': {'type': 'string'},
+          'value': {'type': 'string'},
+          'unit': {'type': 'string'},
+          'baseline': {'type': 'string'},
+        },
+      },
+    },
+    'weeks': {
+      'type': 'array',
+      'items': {
+        'type': 'array',
+        'items': {'type': 'number', 'nullable': true},
+      },
+    },
+    'columns': {
+      'type': 'array',
+      'items': {'type': 'string'},
+    },
+    'rows': {
+      'type': 'array',
+      'items': {
+        'type': 'array',
+        'items': {'type': 'string', 'nullable': true},
+      },
+    },
+  };
+
+  /// Translates OpenAI function schemas into the subset accepted by Google's
+  /// `/v1beta/openai/chat/completions` protobuf `Schema` translator without
+  /// mutating [_toolDefs] or non-Gemini provider requests.
+  static List<dynamic> _geminiTools(List tools) => [
+        for (final tool in tools)
+          if (tool is Map) _geminiTool(tool) else tool,
+      ];
+
+  static Map<String, dynamic> _geminiTool(Map tool) {
+    final fn = tool['function'];
+    if (fn is! Map) return Map<String, dynamic>.from(tool);
+    final fnCopy = Map<String, dynamic>.from(fn);
+    final name = fnCopy['name']?.toString() ?? '';
+    final rawParams = fnCopy['parameters'];
+    if (rawParams is Map) {
+      final params = Map<String, dynamic>.from(rawParams);
+      final rawProps = params['properties'];
+      if (name == 'render' && rawProps is Map) {
+        params['properties'] = {
+          ..._geminiRenderProperties,
+          ...rawProps.cast<String, dynamic>(),
+        };
+      } else if (name == 'log_journal_fields' && rawProps is Map) {
+        final fields = rawProps['fields'];
+        if (fields is Map &&
+            ((fields['properties'] as Map?)?.isEmpty ?? true)) {
+          params['properties'] = {
+            ...rawProps.cast<String, dynamic>(),
+            'fields': {
+              ...fields.cast<String, dynamic>(),
+              'properties': {
+                for (final key in _geminiJournalFieldKeys)
+                  key: {'type': 'number'},
+              },
+            },
+          };
+        }
+      }
+      final props = params['properties'];
+      if (params['type'] == 'object' && (props is! Map || props.isEmpty)) {
+        fnCopy.remove('parameters');
+      } else {
+        fnCopy['parameters'] = _geminiSchema(params);
+      }
+    }
+    return {
+      ...tool.cast<String, dynamic>(),
+      'function': fnCopy,
+    };
+  }
+
+  static Map<String, dynamic> _geminiSchema(Map schema) {
+    final out = <String, dynamic>{};
+    final rawType = schema['type'];
+    if (rawType is List) {
+      final nonNull = rawType.where((t) => t != 'null').toList();
+      if (rawType.contains('null') && nonNull.length == 1) {
+        out['type'] = nonNull.single;
+        out['nullable'] = true;
+      } else if (nonNull.isNotEmpty) {
+        out['type'] = nonNull.first;
+      }
+    }
+    for (final entry in schema.entries) {
+      final k = entry.key.toString();
+      final v = entry.value;
+      if (k == 'type' && out.containsKey('type')) continue;
+      if (k == 'properties' && v is Map) {
+        out['properties'] = {
+          for (final prop in v.entries)
+            prop.key.toString(): prop.value is Map
+                ? _geminiSchema(prop.value as Map)
+                : prop.value,
+        };
+      } else if (k == 'items' && v is Map) {
+        out['items'] = _geminiSchema(v);
+      } else if (k == 'additionalProperties' && v is Map) {
+        out['additionalProperties'] = _geminiSchema(v);
+      } else if (v is List) {
+        out[k] = [
+          for (final item in v)
+            if (item is Map) _geminiSchema(item) else item,
+        ];
+      } else {
+        out[k] = v;
+      }
+    }
+    return out;
+  }
+
   static Map<String, dynamic> _fn(String name, String desc, Map<String, dynamic> props, [List<String> required = const []]) => {
         'type': 'function',
         'function': {
