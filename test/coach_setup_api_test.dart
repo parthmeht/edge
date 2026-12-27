@@ -104,6 +104,7 @@ void main() {
       'LM Studio': CoachApi.chatCompletions,
       'OpenAI': CoachApi.responses,
       'Anthropic': CoachApi.chatCompletions,
+      'Google Gemini': CoachApi.chatCompletions,
       'OpenRouter': CoachApi.chatCompletions,
     }.entries) {
       await _chooseApi(
@@ -414,4 +415,61 @@ void main() {
     expect(config.model, 'gpt-4o');
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets(
+    'Google Gemini preset preselects gemini-helium and saves with an AI Studio key, but clears preset default on origin change',
+    (tester) async {
+      final config = CoachConfig();
+      addTearDown(config.dispose);
+      await _mount(tester, config);
+
+      await _preset(tester, 'Google Gemini');
+      expect(_selectedApi(tester), CoachApi.chatCompletions);
+      expect(
+        tester.widget<TextField>(_textField('API key')).decoration?.hintText,
+        'AIza…',
+      );
+      expect(
+        find.text('Saving model: gemini-helium', skipOffstage: false),
+        findsOneWidget,
+      );
+
+      await _enter(tester, 'API key', 'AIzaSyDummyKey');
+      await _save(tester);
+
+      expect(
+        config.apiBase,
+        'https://generativelanguage.googleapis.com/v1beta/openai',
+      );
+      expect(config.api, CoachApi.chatCompletions);
+      expect(config.model, 'gemini-helium');
+      expect(config.apiKey, 'AIzaSyDummyKey');
+      expect(config.configured, isTrue);
+
+      // Fresh mount: preset default must NOT stick if user edits Base URL to another origin.
+      final fresh = CoachConfig();
+      addTearDown(fresh.dispose);
+      await _mount(tester, fresh);
+      await _preset(tester, 'Google Gemini');
+      expect(
+        find.text('Saving model: gemini-helium', skipOffstage: false),
+        findsOneWidget,
+      );
+
+      await _enter(tester, 'Base URL', 'https://provider.example/v1');
+      expect(
+        tester.widget<TextField>(_textField('API key')).decoration?.hintText,
+        'sk-…',
+      );
+      expect(
+        find.text('Saving model: gemini-helium', skipOffstage: false),
+        findsNothing,
+      );
+      await _enter(tester, 'API key', 'sk-provider-key');
+      await _save(tester);
+      expect(fresh.model, isEmpty);
+      expect(fresh.configured, isFalse);
+      expect(tester.takeException(), isNull);
+    },
+  );
 }

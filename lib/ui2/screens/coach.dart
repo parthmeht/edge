@@ -1024,9 +1024,15 @@ class _MenuRow extends StatelessWidget {
 /// running on the user's own machine is the only configuration where the health
 /// data never leaves their control.
 class _Preset {
-  final String label, sub, baseUrl;
+  final String label, sub, baseUrl, defaultModel;
   final bool local;
-  const _Preset(this.label, this.sub, this.baseUrl, {this.local = false});
+  const _Preset(
+    this.label,
+    this.sub,
+    this.baseUrl, {
+    this.local = false,
+    this.defaultModel = '',
+  });
 }
 
 List<_Preset> _presets(BuildContext c) {
@@ -1037,6 +1043,12 @@ List<_Preset> _presets(BuildContext c) {
     _Preset('LM Studio', local, 'http://localhost:1234/v1', local: true),
     _Preset('OpenAI', 'api.openai.com', 'https://api.openai.com/v1'),
     _Preset('Anthropic', 'api.anthropic.com', 'https://api.anthropic.com/v1'),
+    _Preset(
+      'Google Gemini',
+      'generativelanguage.googleapis.com',
+      'https://generativelanguage.googleapis.com/v1beta/openai',
+      defaultModel: 'gemini-helium',
+    ),
     _Preset('OpenRouter', 'openrouter.ai', 'https://openrouter.ai/api/v1'),
   ];
 }
@@ -1101,6 +1113,12 @@ class _CoachSetupState extends State<CoachSetup> with WidgetsBindingObserver {
   /// True only while [_model] came from tapping a row of [_models]. A saved
   /// id the list happens to name is not a pick, so an API change keeps it.
   bool _modelPicked = false;
+
+  /// True only while [_model] came from tapping a preset tile with a
+  /// non-empty `defaultModel` (e.g. Google Gemini -> `gemini-helium`). Cleared
+  /// if the base URL is later edited to another origin so a provider-specific
+  /// default never sticks to an unrelated endpoint.
+  bool _modelFromPreset = false;
   String _lastSearch = '';
   List<String> _models = const [];
   bool _loading = false;
@@ -1189,6 +1207,7 @@ class _CoachSetupState extends State<CoachSetup> with WidgetsBindingObserver {
       _lastSearch = text;
       _model = '';
       _modelPicked = false;
+      _modelFromPreset = false;
     }
     if (mounted) setState(() {});
   }
@@ -1208,6 +1227,10 @@ class _CoachSetupState extends State<CoachSetup> with WidgetsBindingObserver {
       if (next != _api) {
         if (_modelPicked) _model = '';
         _modelPicked = false;
+      }
+      if (_modelFromPreset) {
+        _model = '';
+        _modelFromPreset = false;
       }
       _api = next;
       // A list fetched from the old endpoint names models the new one may
@@ -1393,6 +1416,7 @@ class _CoachSetupState extends State<CoachSetup> with WidgetsBindingObserver {
         _models = const [];
         _model = '';
         _modelPicked = false;
+        _modelFromPreset = false;
         if (!chatgpt.sharing) {
           _msg = uiText(context,
               'Signed in, but ChatGPT plan usage was not allowed. Continue with ChatGPT again and allow it to use your plan here.');
@@ -1484,7 +1508,12 @@ class _CoachSetupState extends State<CoachSetup> with WidgetsBindingObserver {
           _base.text = preset.baseUrl;
           _api = CoachApi.defaultFor(preset.baseUrl);
           _models = const [];
-          _model = '';
+          if (preset.defaultModel.isNotEmpty && _search.text.isNotEmpty) {
+            _lastSearch = '';
+            _search.clear();
+          }
+          _model = preset.defaultModel;
+          _modelFromPreset = preset.defaultModel.isNotEmpty;
           _modelPicked = false;
         }),
         child: Row(
@@ -1554,6 +1583,7 @@ class _CoachSetupState extends State<CoachSetup> with WidgetsBindingObserver {
                   _models = const [];
                   _model = '';
                   _modelPicked = false;
+                  _modelFromPreset = false;
                 });
                 if (!chatgpt.sharing) _signInChatGpt();
               },
@@ -1692,6 +1722,7 @@ class _CoachSetupState extends State<CoachSetup> with WidgetsBindingObserver {
                           _api = _chatgpt ? CoachApi.responses : cfg.api;
                           _model = cfg.savedModel;
                           _modelPicked = false;
+                          _modelFromPreset = false;
                           // A list fetched under the API that was just left
                           // does not describe the saved one.
                           _models = const [];
@@ -1854,7 +1885,10 @@ class _CoachSetupState extends State<CoachSetup> with WidgetsBindingObserver {
                         label: _isLocal
                             ? (l?.coachApiKeyLocalLabel ?? 'API key (not needed locally)')
                             : (l?.coachApiKeyLabel ?? 'API key'),
-                        hint: 'sk-…',
+                        hint: coachEndpointOrigin(_base.text.trim()) ==
+                                'https://generativelanguage.googleapis.com'
+                            ? 'AIza…'
+                            : 'sk-…',
                       ),
                       if (coachEndpointOrigin(_base.text.trim()) == 'https://openrouter.ai') ...[
                         const SizedBox(height: S.x3),
@@ -1944,6 +1978,7 @@ class _CoachSetupState extends State<CoachSetup> with WidgetsBindingObserver {
                                 onTap: () => setState(() {
                                   _model = m;
                                   _modelPicked = true;
+                                  _modelFromPreset = false;
                                 }),
                                 child: Padding(
                                   padding: const EdgeInsets.symmetric(

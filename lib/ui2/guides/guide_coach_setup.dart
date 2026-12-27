@@ -68,6 +68,7 @@ const _providers = LabelledContent([
   ScreenLabel.coachChatGpt,
   ScreenLabel.coachOpenAi,
   ScreenLabel.coachAnthropic,
+  ScreenLabel.coachGoogleGemini,
   ScreenLabel.coachOpenRouter,
 ]);
 
